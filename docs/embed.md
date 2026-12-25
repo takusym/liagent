@@ -442,11 +442,13 @@ in the spilled file too when the message is long.
 Pictures load with `referrerPolicy="no-referrer"` (Google's need it) and
 `loading="lazy"`, at a fixed size. One that fails to load falls through to
 the next, then to the element, then to the name's initial on
-`oklch(0.7 0.12 <hue>)`. The hue comes from a hash of the id, or of the
-thread if there is no id, and the letter is near-black or white, whichever
-contrasts more (at least 4.5:1). The avatar has `alt` / `aria-label` and a
-`title` set to the name, and is hidden from screen readers, which read the
-name from a visually hidden span instead.
+`oklch(0.7 0.12 <hue>)`. A URL that failed is left alone for 5 minutes, or
+until the page is back online or you set `agentAvatar`, `userAvatar` or
+`avatarFor`. The hue comes from a hash of the id, or of the thread if there is
+no id, and the letter is near-black or white, whichever contrasts more (at
+least 4.5:1). The avatar has `alt` / `aria-label` and a `title` set to the
+name, and is hidden from screen readers, which read the name from a visually
+hidden span instead.
 
 **Attributes:**
 

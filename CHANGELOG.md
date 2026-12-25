@@ -59,6 +59,14 @@
 
 ### Changed
 
+- **The log keeps its rows.** A new line, an edit or the history again on a
+  reconnect draws only the rows that changed, so a text selection in the
+  others survives. `avatarFor`, `channelOf`, `ctxRenderer` and `files.url`
+  are still asked on every message. Minimized, the log is not drawn until
+  the box opens, and opening (or mounting) draws it once instead of twice.
+- **A broken avatar URL rests.** One that failed is skipped for 5 minutes
+  instead of being requested on every message; setting `agentAvatar`,
+  `userAvatar` or `avatarFor`, or coming back online, clears that.
 - **No text on the mic.** The "REC" under the icon while capturing is gone:
   the ring shows the state, and while capturing it pulses (opacity and a
   slight scale about its own centre, so it stays concentric). Under
