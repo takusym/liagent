@@ -42,7 +42,10 @@ chat.start();
 - `onEval`.
 
 It holds the socket only while the page is visible and `wanted()`, and
-reconnects after a network drop.
+reconnects after a network drop: at once, then with backoff (about 1 s
+doubling to 60 s). After 10 tries in a row that never opened, it waits for the
+network (`online`), the page to be visible again, or `update()`. A close the
+hub meant (4xxx) is not retried.
 
 `start()` is safe to call twice. `stop()` waits a microtask, so a quick
 unmount and remount (React StrictMode, a moved element) keeps the socket.
