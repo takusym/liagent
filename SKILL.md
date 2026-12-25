@@ -503,7 +503,8 @@ WAV body (`content-type: audio/wav`, optional `?lang=`) and answers
 Point `stt-url` at an existing endpoint (a Workers AI or Whisper route), or
 set `mic.stt = (wav, info) => …` for another protocol. Silero VAD is opt-in:
 set `mic.vad = () => import("@ricky0123/vad-web")` with its asset paths, or
-set the `vad-src`/`ort-src` attributes. Otherwise an energy gate is used.
+set the `vad-src`/`ort-src` attributes (`vad-preload="idle"` downloads it
+before the first tap). Otherwise an energy gate is used.
 Lines dictated this way arrive with `source: "stt"` once the box passes it
 through, so you can tell them from typed lines. Details are in
 docs/embed.md, "Voice input".

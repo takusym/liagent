@@ -1067,7 +1067,7 @@ Out of the box an energy threshold cuts the utterances. It works anywhere
 and needs nothing, but noise can fool it. For a real VAD, hand over Silero
 ([`@ricky0123/vad-web`](https://github.com/ricky0123/vad)). liagent never
 imports it itself, so it stays out of your bundle until the mic is first
-turned on.
+turned on (or preloaded, below).
 
 ```ts
 // From your bundle (bun add @ricky0123/vad-web onnxruntime-web), serving their assets:
@@ -1089,6 +1089,27 @@ Or load the UMD builds by `<script>` from pinned URLs:
   ort-src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/"
 ></liagent-mic>
 ```
+
+The assets are about 4 MB compressed, and the first tap waits for them. To
+download them ahead of it, add `vad-preload`:
+
+- `vad-preload="idle"` (or just `vad-preload`): once the page is idle, or on a
+  pointer or focus reaching the button if that is sooner. When the browser asks
+  to save data, only on the pointer or focus.
+- `vad-preload="intent"`: only when the pointer or the focus reaches the
+  button. On touch screens that is the tap itself, so use `idle` there.
+- `mic.preloadVad()`: when you say so, e.g. as your chat page opens. It
+  resolves to false if something did not arrive.
+
+It runs vad-web's code and puts the model, the worklet and onnxruntime-web's
+wasm (1.19 or later) in the HTTP cache. For these it needs their paths:
+`vad-src` and `ort-src`, or `baseAssetPath` and `onnxWASMBasePath` in `.vad`.
+With a loader alone, only vad-web's code is fetched ahead. Set `.vad` before
+the element is added to the page: the mic reads it then, and a later one would
+be downloaded but not used. The preload never asks for the microphone, and the
+tap works the same without it. The assets must be cacheable, as they are on a
+CDN: with `cache-control: no-store` they would be downloaded twice.
+Every visitor pays for the download, so preload where people do use the mic.
 
 If Silero fails to load (blocked wasm, an offline CDN, a CSP refusal), the
 mic falls back to the energy gate. A refused microphone is reported, and
@@ -1124,6 +1145,8 @@ are exported for that.
 | `.stt`                           | `(wav, info) => Promise<string \| { text }>`, used instead of `stt-url`.                               |
 | `.sttHeaders`, `.sttCredentials` | For the default request.                                                                               |
 | `vad-src`, `ort-src` / `.vad`    | Silero's source (above). None: the energy gate.                                                        |
+| `vad-preload`                    | `idle` or `intent`: download Silero ahead of the first tap (above). Unset: on the tap.                 |
+| `.preloadVad()`                  | The same, now: `Promise<boolean>`, true if all of it arrived.                                          |
 | `aec`                            | `off`: no echo-cancelled barge-in; capture is held while the agent speaks (with a voice).              |
 | `tick`                           | A soft two-tone tick when a spoken sentence is sent (Web Audio; silent on a muted iPhone).             |
 | `storage-key`                    | The sessionStorage key of the reload flag (`liagent:mic`), read when the session is made.              |

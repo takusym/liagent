@@ -4,6 +4,9 @@
 
 ### Added
 
+- **`vad-preload` on `<liagent-mic>`.** `"idle"` or `"intent"` downloads the
+  Silero VAD ahead of the first tap, which otherwise waits for it;
+  `mic.preloadVad()` does it on demand. Off by default.
 - **`liagent reply`.** A say that first polishes the line it answers:
   `liagent reply --id <msgId> --polish "…" "reply"` edits that line (as
   `liagent edit <msgId>` would), then posts the reply. `--polish` always
@@ -72,6 +75,12 @@
   it fades with the glass; at rest the border is back. Inside the glass the
   "@/" node list is plain rows and the attached chip keeps only its rail. The
   - menu drops its border (its shadow is its edge).
+
+### Fixed
+
+- A mic tap while vad-web's scripts are still loading waits for them. On a
+  slow link, turning the mic on, off and on again took them for loaded, and
+  the energy gate ran instead of Silero.
 
 ## 0.2.0 (2026-11-03)
 
