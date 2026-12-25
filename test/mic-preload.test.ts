@@ -155,8 +155,11 @@ describe("armPreload: <liagent-mic vad-preload>", () => {
     let n = 0;
     const el = new EventTarget();
     const enter = () => void el.dispatchEvent(new Event("pointerenter"));
-    armPreload(el, null, () => void n++)();
-    enter();
+    for (const off of [null, "off", "none"]) {
+      const undo = armPreload(el, off, () => void n++);
+      enter();
+      undo();
+    }
     expect([n, idle.length]).toEqual([0, 0]);
 
     let undo = armPreload(el, "intent", () => void n++);

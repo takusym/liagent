@@ -195,13 +195,14 @@ export async function preloadVad(src: VadSource): Promise<boolean> {
 }
 
 /**
- * When to preload: `mode` is <liagent-mic>'s vad-preload. null: never.
- * "intent": when the pointer or the focus reaches `el`. Anything else: then,
- * or once the page is idle (not when the browser asks to save data).
+ * When to preload: `mode` is <liagent-mic>'s vad-preload.
+ * "intent": when the pointer or the focus reaches `el`. "idle" (or empty):
+ * then, or once the page is idle (not when the browser asks to save data).
+ * Anything else ("off", "none", unset): never, it is a download of megabytes.
  * Returns the undo.
  */
 export function armPreload(el: EventTarget, mode: string | null, go: () => void): () => void {
-  if (mode === null) return () => {};
+  if (mode !== "" && mode !== "idle" && mode !== "intent") return () => {};
   const g = globalThis as Partial<
     Pick<typeof globalThis, "requestIdleCallback" | "cancelIdleCallback">
   >;
