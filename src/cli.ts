@@ -189,7 +189,7 @@ function controlUrl(hub: string, extra: Record<string, string> = {}) {
  */
 function open(hub: string, scope: Scope, token?: string): WebSocket {
   return token
-    ? new WebSocket(controlUrl(hub, { token }), {
+    ? new WebSocket(controlUrl(hub, { token, ...(wantsHistory ? {} : { history: "0" }) }), {
         headers: { "x-liagent-token": token },
       } as unknown as string[])
     : new WebSocket(controlUrl(hub, { scope }));
@@ -217,7 +217,9 @@ if (noPair) args.splice(args.indexOf("--no-pair"), 1);
 /** Pairing prompts the user, so a process asks at most once — never from a reconnect loop. */
 let pairedOnce = false;
 
-/** The history each approved socket was sent right after its approval (for `edit --last`). */
+/** Only `edit --last` reads the history; other commands ask a resumed hub not to send it. */
+const wantsHistory = cmd === "edit" && args.includes("--last");
+/** With wantsHistory: the history each approved socket was sent right after its approval. */
 const histories = new WeakMap<WebSocket, Promise<Msg[]>>();
 
 /** One socket: resume with `token`, or knock without one. Resolves once approved. */
@@ -254,20 +256,23 @@ function attempt(hub: string, scope: Scope, token?: string): Promise<WebSocket> 
           console.error(
             `Approved (${m.scope}${m.pages === "all" ? ", all pages" : Array.isArray(m.pages) ? `, ${m.pages.length} page(s)` : ""}) until ${new Date(Number(m.until)).toLocaleString()}.`,
           );
-        // The history follows the approval: keep it (a command may look at it).
-        histories.set(
-          ws,
-          new Promise<Msg[]>((resolve) => {
-            const t = setTimeout(() => resolve([]), 5_000);
-            ws.onmessage = (h) => {
-              const x = JSON.parse(String(h.data)) as Msg;
-              if (x.type !== "history") return;
-              clearTimeout(t);
-              ws.onmessage = null;
-              resolve(Array.isArray(x.messages) ? (x.messages as Msg[]) : []);
-            };
-          }),
-        );
+        ws.onmessage = null;
+        // The history follows the approval. Wait for it only when it is read: the
+        // timer would keep any other command up for 5 s if no history came.
+        if (wantsHistory)
+          histories.set(
+            ws,
+            new Promise<Msg[]>((resolve) => {
+              const t = setTimeout(() => resolve([]), 5_000);
+              ws.onmessage = (h) => {
+                const x = JSON.parse(String(h.data)) as Msg;
+                if (x.type !== "history") return;
+                clearTimeout(t);
+                ws.onmessage = null;
+                resolve(Array.isArray(x.messages) ? (x.messages as Msg[]) : []);
+              };
+            }),
+          );
         ws.onclose = null;
         done();
       } else if (m.type === "error" || m.type === "denied" || m.type === "expired")

@@ -575,6 +575,112 @@ describe("ProgressHub", () => {
     );
   });
 
+  describe("the log", () => {
+    const logKeys = (h: ReturnType<typeof setup>) =>
+      [...h.storage.store.keys()].filter((k) => k.startsWith("l:")).sort();
+    const pcts = async (h: ReturnType<typeof setup>) =>
+      ((await h.call("", ROOT, undefined, "GET")).body.log as ProgressEvent[]).map((e) => e.pct);
+    /** `n` reports, one rate window apart, each with its number (mod 100) as pct. */
+    const fill = async (h: ReturnType<typeof setup>, n: number, from = 0) => {
+      for (let i = from; i < from + n; i++) {
+        h.tick(RATE.windowMs);
+        expect((await h.write(ROOT, { agent: "a", id: "n", pct: i % 100 })).status).toBe(200);
+      }
+    };
+    const countLists = (h: ReturnType<typeof setup>) => {
+      const n = { lists: 0 };
+      const list = h.storage.list;
+      h.storage.list = (o) => {
+        if (o.prefix === "l:") n.lists++;
+        return list(o);
+      };
+      return n;
+    };
+
+    it("is listed once per wake, not on every report, and keeps the last PROGRESS_LOG_MAX", async () => {
+      const h = setup();
+      const n = countLists(h);
+      await fill(h, PROGRESS_LOG_MAX + 5);
+      expect(n.lists).toBe(1);
+      expect(logKeys(h)).toHaveLength(PROGRESS_LOG_MAX);
+      const kept = await pcts(h);
+      expect([kept[0], kept.at(-1)]).toEqual([5, 4]);
+    });
+
+    it("a hub woken with a full log goes on trimming it from the oldest", async () => {
+      const h = setup();
+      await fill(h, PROGRESS_LOG_MAX);
+      const before = logKeys(h);
+      const woken = new ProgressHub(
+        { acceptWebSocket: () => {}, getWebSockets: () => [], storage: h.storage },
+        { PROGRESS_TOKEN: ROOT },
+        h.now,
+      );
+      h.tick(1);
+      await woken.resolve("n");
+      expect(logKeys(h).slice(0, -1)).toEqual(before.slice(1));
+    });
+
+    it("a clock that steps back does not cost a newer event its place", async () => {
+      const h = setup();
+      await fill(h, PROGRESS_LOG_MAX);
+      const before = logKeys(h);
+      h.tick(-10.5 * RATE.windowMs);
+      await h.write(ROOT, { agent: "b", id: "n" });
+      h.tick(20 * RATE.windowMs);
+      await h.write(ROOT, { agent: "c", id: "n" });
+      const after = logKeys(h);
+      expect(after).toHaveLength(PROGRESS_LOG_MAX);
+      expect(before.filter((k) => !after.includes(k))).toEqual(before.slice(0, 2));
+    });
+
+    it("a key a woken hub writes again in the same millisecond counts once", async () => {
+      const h = setup();
+      await fill(h, 1);
+      const seed = logKeys(h)[0]!;
+      for (let i = 1; i < PROGRESS_LOG_MAX; i++)
+        h.storage.store.set(`l:${String(i).padStart(15, "0")}:000000`, h.storage.store.get(seed));
+      const before = logKeys(h);
+      const woken = new ProgressHub(
+        { acceptWebSocket: () => {}, getWebSockets: () => [], storage: h.storage },
+        { PROGRESS_TOKEN: ROOT },
+        h.now,
+      );
+      await woken.resolve("n");
+      expect(logKeys(h)).toEqual(before);
+    });
+
+    it("reports at the same time leave the same log", async () => {
+      const h = setup();
+      await fill(h, PROGRESS_LOG_MAX);
+      const before = logKeys(h);
+      h.tick(RATE.windowMs);
+      const n = countLists(h);
+      await Promise.all(["b", "c", "d"].map((agent) => h.write(ROOT, { agent, id: `/${agent}` })));
+      expect(n.lists).toBe(0);
+      const after = logKeys(h);
+      expect(after).toHaveLength(PROGRESS_LOG_MAX);
+      expect(after.slice(0, -3)).toEqual(before.slice(3));
+    });
+
+    it("a storage failure drops the cached keys: the next report lists again and catches up", async () => {
+      const h = setup();
+      await fill(h, PROGRESS_LOG_MAX);
+      const n = countLists(h);
+      const del = h.storage.delete;
+      h.storage.delete = async () => {
+        throw new Error("storage");
+      };
+      h.tick(RATE.windowMs);
+      await expect(h.write(ROOT, { agent: "a", id: "n" })).rejects.toThrow("storage");
+      h.storage.delete = del;
+      expect(logKeys(h)).toHaveLength(PROGRESS_LOG_MAX + 1);
+      await fill(h, 1);
+      expect(n.lists).toBe(1);
+      expect(logKeys(h)).toHaveLength(PROGRESS_LOG_MAX);
+    });
+  });
+
   it("rate limits each name", async () => {
     const h = setup();
     for (let i = 0; i < RATE.perName; i++) await h.write(ROOT, { agent: "a", id: "n" });
