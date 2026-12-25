@@ -63,8 +63,31 @@ export class FakeEl {
     else this.attrs.delete(k);
     return on;
   }
-  addEventListener() {}
+  private listeners: [string, (e: unknown) => void][] = [];
+  addEventListener(type: string, f: (e: unknown) => void) {
+    this.listeners.push([type, f]);
+  }
   removeEventListener() {}
+  /** Runs the listeners of one event type. */
+  fire(type: string) {
+    for (const [t, f] of this.listeners) if (t === type) f({ stopPropagation() {} });
+  }
+  get firstElementChild(): FakeEl | null {
+    return this.children.find((c): c is FakeEl => c instanceof FakeEl) ?? null;
+  }
+  get nextElementSibling(): FakeEl | null {
+    const all = this.parent?.children ?? [];
+    return all.slice(all.indexOf(this) + 1).find((c): c is FakeEl => c instanceof FakeEl) ?? null;
+  }
+  insertBefore(n: FakeEl, at: FakeEl | null) {
+    n.remove();
+    n.parent = this;
+    this.children.splice(at ? this.children.indexOf(at) : this.children.length, 0, n);
+  }
+  replaceWith(n: FakeEl) {
+    this.parent?.insertBefore(n, this);
+    this.remove();
+  }
   append(...c: (Child | string)[]) {
     for (const x of c) {
       const n = typeof x === "string" ? new FakeText(x) : x;
