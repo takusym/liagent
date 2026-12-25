@@ -31,9 +31,10 @@
 // Approvals. An agent knocks asking for a scope (?scope=chat|eval). "chat"
 // grants 30 days of chat, always on all of the user's pages (it must
 // survive app switches), with a random grant token the agent resumes with
-// (header x-liagent-token); only its SHA-256 is stored. "eval" (only on a
-// hub made with {eval: true}) grants 8 hours of eval and chat, with a
-// resumable token too, for the pages the user ticks (by id: the page they answer on by
+// (header x-liagent-token; with ?history=0 it is not sent the history);
+// only its SHA-256 is stored. "eval" (only on a hub made with
+// {eval: true}) grants 8 hours of eval and chat, with a resumable token
+// too, for the pages the user ticks (by id: the page they answer on by
 // default) or "all" (including pages that connect later); eval, busy beats
 // and live replies reach only those pages, while history stays shared.
 // Allowing it again from another page adds that page. A tab keeps its page
@@ -484,6 +485,14 @@ export class ChatHub {
     return out;
   }
 
+  /** Every open page and controller, read once for one synchronous event. */
+  private openSockets(except?: Socket) {
+    return {
+      pages: this.sockets("page", except),
+      controllers: this.sockets("controller", except),
+    };
+  }
+
   private pages(thread: string, except?: Socket) {
     return this.sockets("page", except).filter((p) => p.a.thread === thread);
   }
@@ -492,20 +501,18 @@ export class ChatHub {
    * Owner-approved agents still in time. They hear every thread and may `say`
    * to any. A pairing made for a friend is not one.
    */
-  private listeners(except?: Socket) {
+  private listeners(controllers = this.sockets("controller")) {
     const t = this.now();
-    return this.sockets("controller", except).filter(
-      (c) => !c.a.forUser && c.a.until && c.a.until > t,
-    );
+    return controllers.filter((c) => !c.a.forUser && c.a.until && c.a.until > t);
   }
 
   /** What one audience's pages see: its pairings, how many agents listen, its pages. */
-  private state(who: string, except?: Socket, self = ""): HubState {
+  private state(who: string, self = "", open = this.openSockets()): HubState {
     const t = this.now();
     let pending: PairInfo | null = null;
     const sessions: PairInfo[] = [];
     const held = new Set<string>();
-    for (const { a } of this.sockets("controller", except)) {
+    for (const { a } of open.controllers) {
       if (a.grant) held.add(a.grant);
       if (audience(a) !== who) continue;
       if (a.until) {
@@ -525,12 +532,10 @@ export class ChatHub {
             scope: "eval",
             pages: g.pages ?? "all",
           });
-    const pages: PageInfo[] = this.pages(who, except).map(({ a }) => ({
-      id: a.id,
-      label: a.label,
-      at: a.at,
-    }));
-    const agents = this.listeners(except);
+    const pages: PageInfo[] = open.pages
+      .filter(({ a }) => a.thread === who)
+      .map(({ a }) => ({ id: a.id, label: a.label, at: a.at }));
+    const agents = this.listeners(open.controllers);
     const nodes = [...new Set(agents.map((c) => c.a.node).filter((n): n is string => !!n))].sort();
     return {
       type: "state",
@@ -545,14 +550,15 @@ export class ChatHub {
 
   /** Send every page its audience's state; `skip` is left out of the sending only. */
   private broadcast(except?: Socket, skip?: Socket) {
+    const open = this.openSockets(except);
     const by = new Map<string, HubState>();
-    for (const { ws, a } of this.sockets("page", except)) {
+    for (const { ws, a } of open.pages) {
       if (ws === skip) continue;
       let s = by.get(a.thread);
-      if (!s) by.set(a.thread, (s = this.state(a.thread, except)));
+      if (!s) by.set(a.thread, (s = this.state(a.thread, "", open)));
       send(ws, { ...s, self: a.id });
     }
-    this.sendPresence(except);
+    this.sendPresence(open);
   }
 
   /** What each page was last told (its node, and each member as JSON), so only changes go out. */
@@ -579,12 +585,12 @@ export class ChatHub {
    * paired for them). First a snapshot {type:"presence"} (on join and node
    * change), then {type:"presence-delta"} with what joined or left.
    */
-  private sendPresence(except?: Socket) {
-    const all = this.sockets("page", except);
+  private sendPresence({ pages: all, controllers } = this.openSockets()) {
     const t = this.now();
-    const ctl = this.sockets("controller", except).filter((c) => c.a.until && c.a.until > t);
-    for (const { ws, a } of all) {
-      const node = a.node ?? ROOT_NODE;
+    const ctl = controllers.filter((c) => c.a.until && c.a.until > t);
+    // The pages of one thread on one node see the same members: built once for all of them.
+    const groups = new Map<string, ReturnType<typeof membersOf>>();
+    const membersOf = (a: PageAtt, node: string) => {
       const members = new Map<string, PresenceMember>();
       for (const p of all) {
         if (p.a.thread !== a.thread || (p.a.node ?? ROOT_NODE) !== node) continue;
@@ -606,7 +612,14 @@ export class ChatHub {
         });
         if (m) members.set(m.id, m);
       }
-      const now = new Map([...members].map(([id, m]) => [id, JSON.stringify(m)]));
+      return { members, now: new Map([...members].map(([id, m]) => [id, JSON.stringify(m)])) };
+    };
+    for (const { ws, a } of all) {
+      const node = a.node ?? ROOT_NODE;
+      const group = `${a.thread}\n${node}`;
+      let g = groups.get(group);
+      if (!g) groups.set(group, (g = membersOf(a, node)));
+      const { members, now } = g;
       const last = this.sentPresence.get(ws);
       this.sentPresence.set(ws, { node, members: now });
       if (!last || last.node !== node) {
@@ -879,7 +892,7 @@ export class ChatHub {
     void this.sweep();
     // Everyone else sees the new page in their list.
     this.broadcast(undefined, ws);
-    send(ws, this.state(a.thread, undefined, a.id));
+    send(ws, this.state(a.thread, a.id));
     send(ws, { type: "history", messages: await this.history(a.thread) });
   }
 
@@ -1079,7 +1092,9 @@ export class ChatHub {
     };
     ws.serializeAttachment(a);
     send(ws, { type: "approved", until: g.until, scope, pages, resumed: true });
-    send(ws, { type: "history", messages: forNode(await this.history(), a.node) });
+    // An agent that will not read the history says so (?history=0).
+    if (url.searchParams.get("history") !== "0")
+      send(ws, { type: "history", messages: forNode(await this.history(), a.node) });
     log({ msg: "chat.resume", pair: a.pair, label: a.label, scope });
     this.broadcast();
   }
@@ -1132,20 +1147,19 @@ export class ChatHub {
     }
     if (m.type === "end-page") {
       const target = this.pages(page.thread).find((p) => p.a.id === m.id);
-      if (!target) return send(ws, this.state(page.thread, undefined, page.id));
+      if (!target) return send(ws, this.state(page.thread, page.id));
       log({ msg: "chat.end-page", id: m.id, label: target.a.label });
       close(target.ws, 4410, "page ended");
       return this.pageClosed(target.ws, target.a);
     }
     // A sleeping eval grant (listed to the user's pages only): End it, or add a page.
     if ((m.type === "revoke" || m.type === "allow") && m.pair.startsWith(DORMANT)) {
-      if (page.thread !== OWNER_THREAD)
-        return send(ws, this.state(page.thread, undefined, page.id));
+      if (page.thread !== OWNER_THREAD) return send(ws, this.state(page.thread, page.id));
       return this.dormant(ws, page, m);
     }
     // Only a pairing made for this page's own audience can be answered or sent results.
     const c = this.controller(m.type === "result" ? m.to : m.pair);
-    const mine = () => send(ws, this.state(page.thread, undefined, page.id));
+    const mine = () => send(ws, this.state(page.thread, page.id));
     if (!c || audience(c.a) !== page.thread) return mine();
     if (m.type === "allow") {
       const pages = this.choosePages(page, m.pages);
@@ -1321,8 +1335,7 @@ export class ChatHub {
     const prefix = m.pair.slice(DORMANT.length);
     const found =
       prefix.length === 40 ? [...(this.grants ?? [])].find(([h]) => h.startsWith(prefix)) : null;
-    if (!found || found[1].scope !== "eval")
-      return send(ws, this.state(page.thread, undefined, page.id));
+    if (!found || found[1].scope !== "eval") return send(ws, this.state(page.thread, page.id));
     const [hash, g] = found;
     if (m.type === "revoke") {
       await this.endGrant(hash);

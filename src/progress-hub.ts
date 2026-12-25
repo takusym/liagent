@@ -127,6 +127,8 @@ export type ProgressHubOptions = {
 export class ProgressHub {
   private windows = new Map<string, { start: number; count: number }>();
   private seq = 0;
+  /** The stored log keys, oldest first: listed once per wake, then kept up to date by append(). */
+  private logKeys: Promise<string[]> | undefined;
   private secret: string | undefined;
 
   /**
@@ -354,10 +356,26 @@ export class ProgressHub {
 
   /** Append one event, dropping the oldest past PROGRESS_LOG_MAX. */
   private async append(ev: ProgressEvent) {
-    await this.ctx.storage.put(logKey(ev.at, this.seq++ % 1_000_000), ev);
-    const keys = [...(await this.ctx.storage.list({ prefix: LOG })).keys()];
-    for (const k of keys.slice(0, Math.max(0, keys.length - PROGRESS_LOG_MAX)))
-      await this.ctx.storage.delete(k);
+    const key = logKey(ev.at, this.seq++ % 1_000_000);
+    try {
+      await this.ctx.storage.put(key, ev);
+      const keys = await (this.logKeys ??= this.listLogKeys());
+      // In key order (the clock may step back), and once (a key repeats when a
+      // woken hub's seq restarts within the same millisecond).
+      let i = keys.length;
+      while (i > 0 && keys[i - 1]! > key) i--;
+      if (keys[i - 1] !== key) keys.splice(i, 0, key);
+      for (const k of keys.splice(0, Math.max(0, keys.length - PROGRESS_LOG_MAX)))
+        await this.ctx.storage.delete(k);
+    } catch (e) {
+      // What is stored is unknown now: list again next time.
+      this.logKeys = undefined;
+      throw e;
+    }
+  }
+
+  private async listLogKeys() {
+    return [...(await this.ctx.storage.list({ prefix: LOG })).keys()];
   }
 
   /**
