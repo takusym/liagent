@@ -93,17 +93,27 @@ export type VadConfig = {
 };
 export type VadSource = VadLoader | VadConfig;
 
+/** Marks a <script> of ours until it has run. */
+const LOADING = "data-liagent-loading";
 const loadScript = (src: string) =>
   new Promise<void>((resolve, reject) => {
-    if (document.querySelector(`script[src="${CSS.escape(src)}"]`)) return resolve();
-    const s = document.createElement("script");
+    const failed = () => reject(new Error(`could not load ${src}`));
+    const have = document.querySelector<HTMLScriptElement>(`script[src="${CSS.escape(src)}"]`);
+    // Ours and still loading (a tap during a preload, maybe another copy's): wait for it.
+    if (have && !have.hasAttribute(LOADING)) return resolve();
+    const s = have ?? document.createElement("script");
+    s.addEventListener("load", () => {
+      s.removeAttribute(LOADING);
+      resolve();
+    });
+    s.addEventListener("error", () => {
+      s.remove();
+      failed();
+    });
+    if (have) return;
+    s.setAttribute(LOADING, "");
     s.src = src;
     s.async = true;
-    s.onload = () => resolve();
-    s.onerror = () => {
-      s.remove();
-      reject(new Error(`could not load ${src}`));
-    };
     document.head.append(s);
   });
 
@@ -137,6 +147,80 @@ export function vadFromScripts(vadBase: string, ortBase: string): VadConfig {
 }
 
 const vadConfig = (s: VadSource): VadConfig => (typeof s === "function" ? { load: s } : s);
+
+/** The asset fetches done or under way, by URL (a failed one may be tried again). */
+const warmed = new Map<string, Promise<void>>();
+function warm(url: string): Promise<void> {
+  const have = warmed.get(url);
+  if (have) return have;
+  const p = (async () => {
+    // The same request vad-web and onnxruntime make, so it is theirs in the HTTP cache.
+    const r = await fetch(url, { credentials: "same-origin", priority: "low" });
+    if (!r.ok) throw new Error(`could not load ${url} (${r.status})`);
+    await r.blob(); // to the end, else it is not cached
+  })();
+  warmed.set(url, p);
+  p.catch(() => warmed.delete(url));
+  return p;
+}
+
+/**
+ * Download what the first tap waits for, ahead of it: vad-web's code, then the
+ * model, the worklet and onnxruntime's wasm (1.19 or later) into the HTTP
+ * cache. The microphone is not touched and nothing is compiled or started, so
+ * the tap itself works as without it. True if all of it arrived; never
+ * rejects (the tap tries again, and has the energy gate).
+ */
+export async function preloadVad(src: VadSource): Promise<boolean> {
+  try {
+    const c = vadConfig(src);
+    await c.load();
+    const o: Record<string, unknown> = { ...c, ...c.options }; // as sileroVad has it
+    const urls: string[] = [];
+    if (typeof o.baseAssetPath === "string")
+      urls.push(
+        `${o.baseAssetPath}silero_vad_${o.model === "legacy" ? "legacy" : "v5"}.onnx`,
+        `${o.baseAssetPath}vad.worklet.bundle.min.js`,
+      );
+    if (typeof o.onnxWASMBasePath === "string")
+      urls.push(
+        `${o.onnxWASMBasePath}ort-wasm-simd-threaded.mjs`,
+        `${o.onnxWASMBasePath}ort-wasm-simd-threaded.wasm`,
+      );
+    await Promise.all(urls.map(warm));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * When to preload: `mode` is <liagent-mic>'s vad-preload. null: never.
+ * "intent": when the pointer or the focus reaches `el`. Anything else: then,
+ * or once the page is idle (not when the browser asks to save data).
+ * Returns the undo.
+ */
+export function armPreload(el: EventTarget, mode: string | null, go: () => void): () => void {
+  if (mode === null) return () => {};
+  const g = globalThis as Partial<
+    Pick<typeof globalThis, "requestIdleCallback" | "cancelIdleCallback">
+  >;
+  let idle: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const saveData = (globalThis.navigator as { connection?: { saveData?: boolean } } | undefined)
+    ?.connection?.saveData;
+  if (mode !== "intent" && !saveData) {
+    if (g.requestIdleCallback) idle = g.requestIdleCallback(go);
+    else timer = setTimeout(go, 1000); // Safari
+  }
+  const events = ["pointerenter", "focusin"];
+  for (const e of events) el.addEventListener(e, go);
+  return () => {
+    if (idle !== undefined) g.cancelIdleCallback?.(idle);
+    clearTimeout(timer);
+    for (const e of events) el.removeEventListener(e, go);
+  };
+}
 
 /**
  * Silero on the session's stream (never stops it): ends an utterance after

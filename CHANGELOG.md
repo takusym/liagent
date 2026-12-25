@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Smaller standalone files.** `dist/liagent-box.js` is the box,
+  `connectHub`, the protocol and the action helpers for `import()` from a
+  URL: 28% smaller gzipped than `liagent.js`, which stays as it is.
+  `dist/liagent-mic.js` and `dist/liagent-voice.js` are the mic and the voice
+  on their own; all of them share one session per page.
+- **`vad-preload` on `<liagent-mic>`.** `"idle"` or `"intent"` downloads the
+  Silero VAD ahead of the first tap, which otherwise waits for it;
+  `mic.preloadVad()` does it on demand. Off by default.
 - **`liagent reply`.** A say that first polishes the line it answers:
   `liagent reply --id <msgId> --polish "…" "reply"` edits that line (as
   `liagent edit <msgId>` would), then posts the reply. `--polish` always

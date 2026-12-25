@@ -1,7 +1,7 @@
 # Embedding the chat box
 
 `<liagent-chat>` is a custom element with no dependencies: one ES module,
-about 95 kB minified (31 kB gzipped). It renders into its own shadow root at a fixed
+about 166 kB minified (52 kB gzipped). It renders into its own shadow root at a fixed
 position, so it fits any page and any framework. This guide covers:
 
 1. [Loading it](#1-loading-it)
@@ -29,15 +29,30 @@ to import during server rendering: the element class only extends
 const { defineChatBox, connectHub } = await import("liagent");
 ```
 
-**From a hosted `liagent.js`** (a dev server, or your own static copy): import
-it at run time. Tell your bundler to leave the URL alone, and keep the URL in
-a variable so it is not resolved at build time:
+**From a hosted file** (a dev server, or your own static copy of the package's
+`dist/liagent-box.js`): import it at run time. Tell your bundler to leave the
+URL alone, and keep the URL in a variable so it is not resolved at build time:
 
 ```ts
-const src = "https://example.com/static/liagent.js";
+const src = "https://example.com/static/liagent-box.js";
 const mod = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ src);
 mod.defineChatBox();
 ```
+
+A URL import is not tree-shaken, so pick the file by what the page uses:
+
+| File               | Minified | Gzipped | What                                                            |
+| ------------------ | -------- | ------- | --------------------------------------------------------------- |
+| `liagent-box.js`   | 166 kB   | 52 kB   | the box, `connectHub`, the protocol, the action helpers         |
+| `liagent-mic.js`   | 32 kB    | 13 kB   | what `liagent/mic` exports: `defineMic`, `SttError`, `pcm16`…   |
+| `liagent-voice.js` | 15 kB    | 7 kB    | what `liagent/voice` exports: `voice`, `applyAec`, `pageAudio`… |
+| `liagent.js`       | 221 kB   | 73 kB   | all of these, the standalone state tree and the headless core   |
+
+The files work together on one page: the mic, the voice and the page's audio
+are shared through `globalThis`. Classes are per file, though, so take
+`SttError` from the file your mic came from. A page that uses the box, the mic
+and the voice downloads about the same either way; don't load `liagent.js`
+next to the small ones.
 
 A cross-origin import needs `Access-Control-Allow-Origin` on the script, and
 your CSP must allow its origin in `script-src` (see [7](#7-security-notes)).
@@ -54,7 +69,7 @@ also reads replies aloud.
 
 ```html
 <script type="module">
-  const { defineChatBox, connectHub } = await import("/static/liagent.js");
+  const { defineChatBox, connectHub } = await import("/static/liagent-box.js");
   defineChatBox();
   const box = document.createElement("liagent-chat");
   box.style.setProperty("--liagent-bg", "white"); // your page colour
@@ -889,8 +904,8 @@ email, "you" on the owner's pages). Without connectHub, feed frames to
   user's End still revokes it and it stays ended until you pass `force: true`;
   `hub.unapprove(token)` ends it from the host (for example on a key change), or
   `hub.unapproveHash(hashToken(token))` if you keep only the hash.
-- **CSP:** a hosted `liagent.js` needs its origin in `script-src`, and the
-  hub's socket needs it in `connect-src`. The box styles its shadow root with
+- **CSP:** a hosted `liagent-box.js` (or `liagent.js`) needs its origin in
+  `script-src`, and the hub's socket needs it in `connect-src`. The box styles its shadow root with
   a constructed stylesheet (`adoptedStyleSheets`), which `style-src` does not
   block, so it needs no `'unsafe-inline'`. Only browsers without constructed
   stylesheets fall back to a `<style>` element.
@@ -923,9 +938,9 @@ email, "you" on the owner's pages). Without connectHub, feed frames to
 
 ## 8. Voice input
 
-`<liagent-mic>` (`liagent/mic`, also in `liagent.js`) is a mic button that
-dictates into the box. One tap turns listening on, and another tap or
-Escape turns it off. While it listens, a voice-activity detector (VAD) cuts
+`<liagent-mic>` (`liagent/mic`; hosted: `liagent-mic.js`, also in
+`liagent.js`) is a mic button that dictates into the box. One tap turns
+listening on, and another tap or Escape turns it off. While it listens, a voice-activity detector (VAD) cuts
 speech into utterances. Each utterance is sent to your STT endpoint as soon
 as it ends, and the requests run in parallel. Transcripts land in the draft
 in the order they were spoken. A long utterance (over 3 s) also sends
@@ -941,7 +956,8 @@ goes on.
   <liagent-mic slot="mic" stt-url="/api/stt" lang="en"></liagent-mic>
 </liagent-chat>
 <script type="module">
-  const { defineChatBox, defineMic } = await import("/static/liagent.js");
+  const { defineChatBox } = await import("/static/liagent-box.js");
+  const { defineMic } = await import("/static/liagent-mic.js");
   defineChatBox();
   defineMic();
 </script>
@@ -1067,7 +1083,7 @@ Out of the box an energy threshold cuts the utterances. It works anywhere
 and needs nothing, but noise can fool it. For a real VAD, hand over Silero
 ([`@ricky0123/vad-web`](https://github.com/ricky0123/vad)). liagent never
 imports it itself, so it stays out of your bundle until the mic is first
-turned on.
+turned on (or preloaded, below).
 
 ```ts
 // From your bundle (bun add @ricky0123/vad-web onnxruntime-web), serving their assets:
@@ -1089,6 +1105,22 @@ Or load the UMD builds by `<script>` from pinned URLs:
   ort-src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/"
 ></liagent-mic>
 ```
+
+The assets are about 4 MB compressed, and the first tap waits for them. To
+download them ahead of it, add `vad-preload`:
+
+- `vad-preload="idle"`: once the page is idle (on a pointer or focus reaching
+  the button if that is sooner). Not when the browser asks to save data.
+- `vad-preload="intent"`: only when the pointer or the focus reaches the
+  button. On touch screens that is the tap itself, so use `idle` there.
+- `mic.preloadVad()`: when you say so, e.g. as your chat page opens. It
+  resolves to false if something did not arrive.
+
+It runs vad-web's code and puts the model, the worklet and onnxruntime-web's
+wasm (1.19 or later) in the HTTP cache. It never asks for the microphone, and
+the tap works the same without it. The assets must be cacheable, as they are
+on a CDN: with `cache-control: no-store` they would be downloaded twice.
+Every visitor pays for the download, so preload where people do use the mic.
 
 If Silero fails to load (blocked wasm, an offline CDN, a CSP refusal), the
 mic falls back to the energy gate. A refused microphone is reported, and
@@ -1124,6 +1156,8 @@ are exported for that.
 | `.stt`                           | `(wav, info) => Promise<string \| { text }>`, used instead of `stt-url`.                               |
 | `.sttHeaders`, `.sttCredentials` | For the default request.                                                                               |
 | `vad-src`, `ort-src` / `.vad`    | Silero's source (above). None: the energy gate.                                                        |
+| `vad-preload`                    | `idle` or `intent`: download Silero ahead of the first tap (above). Unset: on the tap.                 |
+| `.preloadVad()`                  | The same, now: `Promise<boolean>`, true if all of it arrived.                                          |
 | `aec`                            | `off`: no echo-cancelled barge-in; capture is held while the agent speaks (with a voice).              |
 | `tick`                           | A soft two-tone tick when a spoken sentence is sent (Web Audio; silent on a muted iPhone).             |
 | `storage-key`                    | The sessionStorage key of the reload flag (`liagent:mic`), read when the session is made.              |
@@ -1165,8 +1199,8 @@ readers.
 
 ## 9. Hands-free voice
 
-`liagent/voice` (also in `liagent.js`) reads the agent's replies aloud and
-works with the mic, so a conversation needs no hands:
+`liagent/voice` (hosted: `liagent-voice.js`, also in `liagent.js`) reads the
+agent's replies aloud and works with the mic, so a conversation needs no hands:
 
 ```ts
 import { voice } from "liagent/voice";

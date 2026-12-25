@@ -1,8 +1,8 @@
 import { defineConfig } from "tsdown";
 
 // The npm package: one ES module per public entry, with type declarations.
-// The standalone browser bundle (dist/liagent.js, for import() from a URL)
-// is built separately by `bun build` (see package.json "build").
+// The standalone browser bundles (dist/liagent.js and dist/liagent-{box,mic,
+// voice}.js, for import() from a URL) are built separately by `bun build` (see package.json "build").
 export default defineConfig({
   entry: {
     index: "./src/browser.ts",
