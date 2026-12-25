@@ -40,9 +40,9 @@ const slug = (s: string) =>
     .replace(/[^a-z0-9@/_]+/g, "-")
     .replace(/^-+|-+$/g, "");
 const bare = (s: string) => s.replace(/^\//, "");
-const matches = (title: string, seg: string) => {
+const names = (title: string) => {
   const first = title.trim().split(/\s+/)[0] ?? "";
-  return bare(slug(first)) === seg || bare(slug(title)) === seg;
+  return [bare(slug(first)), bare(slug(title))];
 };
 
 /** The live part of a node's note: "40% · ETA 15m · needs: … · <latest note>". */
@@ -90,8 +90,9 @@ export type OverlayOptions = ParseOptions & {
  * the outline segment by segment ("/words" is the heading whose first word
  * is /words; deeper segments match an item's first word or its whole title
  * as a slug), adding what is missing; a slug id goes under a "Live" heading.
- * Groups and people are structure only. `opts.repo` makes `pr` a link. The
- * input is not changed.
+ * An added entry is found again by its own id, not by its title. Groups and
+ * people are structure only. `opts.repo` makes `pr` a link. The input is not
+ * changed.
  */
 export function overlayProgress(
   base: TreeNode,
@@ -100,15 +101,38 @@ export function overlayProgress(
 ): TreeNode {
   const { liveTitle = "Live", ...parse } = opts;
   const root = clone(base);
-  const byId = new Map(entries.map((e) => [e.id, e]));
+  const shown = entries.filter((e) => e.kind !== "group" && e.kind !== "person");
+  const byId = new Map(shown.map((e) => [e.id, e]));
   const refs = openTodoRefs(entries);
+  /** The nodes added here, by id. */
+  const added = new Map<string, TreeNode>();
+  /** Each parent's children by the segments their titles answer to (built once; the first wins). */
+  const index = new Map<TreeNode, Map<string, TreeNode>>();
+  const answer = (kids: Map<string, TreeNode>, c: TreeNode) => {
+    for (const s of names(c.title)) if (!kids.has(s)) kids.set(s, c);
+  };
+  const kidsOf = (n: TreeNode) => {
+    let kids = index.get(n);
+    if (!kids) {
+      index.set(n, (kids = new Map()));
+      for (const c of n.children) answer(kids, c);
+    }
+    return kids;
+  };
   const place = (segs: string[], at: TreeNode, title: (i: number) => string) => {
     let n = at;
     segs.forEach((seg, i) => {
-      let hit = n.children.find((c) => matches(c.title, seg));
+      // The path so far; a slug id as it is, and so a live heading with a slash in it ("CI/CD").
+      const path = at === root && !seg.includes("/");
+      const id = path ? `/${segs.slice(0, i + 1).join("/")}` : seg;
+      const kids = kidsOf(n);
+      let hit = added.get(id) ?? kids.get(seg);
       if (!hit) {
         hit = { title: title(i), links: [], children: [] };
         n.children.push(hit);
+        added.set(id, hit);
+        // An entry's node does not answer by title: another entry would land on it and hide it.
+        if (!byId.has(id)) answer(kids, hit);
       }
       n = hit;
     });
@@ -117,13 +141,12 @@ export function overlayProgress(
   /** A new node's title: the hub's task for it, else the segment ("/words" at the top). */
   const titleOf = (segs: string[], i: number) => {
     const e = byId.get(`/${segs.slice(0, i + 1).join("/")}`);
-    if (e && e.kind !== "person" && e.kind !== "group") return e.task;
+    if (e) return e.task;
     return i === 0 && !segs[0]!.startsWith("@") ? `/${segs[0]}` : segs[i]!;
   };
   // Parents first, so a child lands under its (possibly new) parent.
-  const ordered = [...entries].sort((a, b) => a.id.split("/").length - b.id.split("/").length);
-  for (const e of ordered) {
-    if (e.kind === "group" || e.kind === "person") continue;
+  shown.sort((a, b) => a.id.split("/").length - b.id.split("/").length);
+  for (const e of shown) {
     let target: TreeNode;
     if (isPathId(e.id)) {
       const segs = e.id.slice(1).split("/");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { type TreeNode, parseTreeDoc } from "../src/state-tree.ts";
 import {
   GIVE_UP,
@@ -45,6 +45,10 @@ const find = (nodes: TreeNode[], ...titles: string[]): TreeNode | undefined => {
   }
   return n;
 };
+
+/** The titles, each indented by its depth. */
+const outline = (n: TreeNode, depth = 0): string[] =>
+  n.children.flatMap((c) => ["  ".repeat(depth) + c.title, ...outline(c, depth + 1)]);
 
 describe("overlayProgress", () => {
   it("updates outline nodes by path and adds what is missing", () => {
@@ -107,6 +111,137 @@ describe("overlayProgress", () => {
     });
     expect(find(out.children, "Agents", "S")).toBeDefined();
     expect(liveNote(entry({ id: "n", needs: "ok" }))).toBe("needs: ok");
+  });
+
+  it("keeps a node's children under it when its title does not match its path", () => {
+    const out = overlayProgress(parseTreeDoc("## /words"), [
+      entry({ id: "/words/prefetch", task: "Speed up loading", pct: 40 }),
+      entry({ id: "/words/prefetch/cache", task: "Cache the list" }),
+      entry({ id: "/words/prefetch/index", task: "Add an index" }),
+      // A sibling whose title starts with that segment takes none of them.
+      entry({ id: "/words/other", task: "Prefetch, part two" }),
+      // A segment no title can answer to: slugs have no dots.
+      entry({ id: "/docs/v1.2/intro", task: "Intro" }),
+      entry({ id: "/docs/v1.2/setup", task: "Setup" }),
+      // "v1.2" reads as v1-2, but that id has its own node.
+      entry({ id: "/docs/v1-2", task: "Older notes" }),
+      entry({ id: "/docs/v1-2/faq", task: "Questions" }),
+    ]);
+    expect(outline(out)).toEqual([
+      "/words",
+      "  Speed up loading",
+      "    Cache the list",
+      "    Add an index",
+      "  Prefetch, part two",
+      "/docs",
+      "  Older notes",
+      "    Questions",
+      "  v1.2",
+      "    Intro",
+      "    Setup",
+    ]);
+    expect(find(out.children, "/words", "Speed up loading")!.note).toBe("40%");
+  });
+
+  it("shows each added entry as its own node, whatever words their titles share", () => {
+    // "Deploy notes" answers to no other entry's id, not even to `deploy`.
+    const out = overlayProgress(parseTreeDoc(""), [
+      entry({ id: "/app/release", task: "Ship version two" }),
+      entry({ id: "/app/release/notes", task: "Deploy notes", needs: "ok", kind: "approval" }),
+      entry({ id: "/app/release/deploy", task: "Upload the build", status: "done" }),
+      entry({ id: "notes", task: "Deploy notes" }),
+      entry({ id: "deploy", task: "Upload the build" }),
+    ]);
+    expect(outline(out)).toEqual([
+      "Live",
+      "  Deploy notes",
+      "  Upload the build",
+      "/app",
+      "  Ship version two",
+      "    Deploy notes",
+      "    Upload the build",
+    ]);
+    const [notes, deploy] = find(out.children, "/app", "Ship version two")!.children;
+    expect(notes).toMatchObject({ needsOwner: true, done: false, note: "needs: ok" });
+    expect(deploy).toMatchObject({ done: true });
+    expect(deploy!.needsOwner).toBeUndefined();
+    // Two names of one outline item: its entries stay apart, plain structure is shared.
+    const two = overlayProgress(parseTreeDoc("## /app\n- [ ] Swipe left"), [
+      entry({ id: "/app/swipe/tests", task: "Unit tests" }),
+      entry({ id: "/app/swipe-left/tests", task: "Browser tests" }),
+      entry({ id: "/app/swipe/ideas/one", task: "Faster" }),
+      entry({ id: "/app/swipe-left/ideas/two", task: "Smoother" }),
+    ]);
+    expect(outline(two)).toEqual([
+      "/app",
+      "  Swipe left",
+      "    Unit tests",
+      "    Browser tests",
+      "    ideas",
+      "      Faster",
+      "      Smoother",
+    ]);
+  });
+
+  it("gives a node to the first outline title that answers, by its first word or as a whole", () => {
+    const base = parseTreeDoc(
+      "## /a\n- [ ] Swipe left\n- [ ] swipe\n- [ ] Left swipe\n- [ ] left-swipe\n- [ ] 日本語\n",
+    );
+    const before = structuredClone(base);
+    const out = overlayProgress(base, [
+      entry({ id: "/a/new/deep", task: "Deep" }), // before its parent
+      entry({ id: "/a/swipe", pct: 1 }),
+      entry({ id: "/a/left-swipe", pct: 2 }),
+      entry({ id: "/a/new", task: "New one" }),
+    ]);
+    expect(outline(out)).toEqual([
+      "/a",
+      "  Swipe left",
+      "  swipe",
+      "  Left swipe",
+      "  left-swipe",
+      "  日本語",
+      "  New one",
+      "    Deep",
+    ]);
+    expect(find(out.children, "/a", "Swipe left")!.note).toBe("1%");
+    expect(find(out.children, "/a", "Left swipe")!.note).toBe("2%");
+    expect(base).toEqual(before);
+  });
+
+  it("does not take a slug id for a path under a page named like the heading", () => {
+    const out = overlayProgress(parseTreeDoc(""), [
+      entry({ id: "sync", task: "Copy the files" }),
+      entry({ id: "/live/sync", task: "Redraw at once" }),
+    ]);
+    expect(outline(out)).toEqual(["Live", "  Copy the files", "  Redraw at once"]);
+    // Nor a path for the heading, when the heading's own title has a slash.
+    const rows = [
+      entry({ id: "sync", task: "Copy the files" }),
+      entry({ id: "/ci/cd", task: "Release job", needs: "ok", kind: "approval" }),
+    ];
+    const ci = overlayProgress(parseTreeDoc(""), rows, { liveTitle: "CI/CD" });
+    expect(outline(ci)).toEqual(["CI/CD", "  Copy the files", "/ci", "  Release job"]);
+    expect(ci.children[0]!.needsOwner).toBeUndefined();
+  });
+
+  it("reads each title a fixed number of times, however many siblings it has", () => {
+    const slugs = (n: number) => {
+      const base = parseTreeDoc("## /a\n" + "- [ ] outline item\n".repeat(n));
+      const rows = Array.from({ length: n }, (_, i) =>
+        entry({ id: `/a/task-${i}`, task: `Work item ${i}` }),
+      );
+      const lower = spyOn(String.prototype, "toLowerCase");
+      try {
+        overlayProgress(base, rows);
+        return lower.mock.calls.length;
+      } finally {
+        lower.mockRestore();
+      }
+    };
+    const [a, b, c] = [slugs(100), slugs(200), slugs(300)];
+    expect(a).toBeGreaterThan(0);
+    expect(c - b).toBe(b - a);
   });
 
   it("turns an http URL into the socket's", () => {

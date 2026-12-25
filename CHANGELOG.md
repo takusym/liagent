@@ -73,6 +73,16 @@
   "@/" node list is plain rows and the attached chip keeps only its rail. The
   - menu drops its border (its shadow is its edge).
 
+### Fixed
+
+- **Live progress no longer repeats an added node, or hides one behind its
+  neighbour.** A node the hub added under a title unlike its path
+  (`/words/prefetch`, "Speed up loading") was not found again by its children:
+  each came under a copy of its own. And a node could land on a neighbour whose
+  title began with its name. An added node is now found by its id; only the
+  outline's titles are matched by their words. Laying the hub's nodes over the
+  outline also takes far less time when there are many.
+
 ## 0.2.0 (2026-11-03)
 
 ### Added
