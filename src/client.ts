@@ -14,10 +14,12 @@
 // liagent/core, then chat.start().
 //
 // The socket is held only while the page is visible (and `wanted()` says
-// so): hidden for IDLE_MS, it is dropped; visible again, it reopens. It
-// reconnects when the network drops it, never after a close the hub meant
-// (4xxx) or one that never opened (refused). No timer touches the network.
-// A page restored from the back-forward cache (pageshow) is checked again too.
+// so): hidden for IDLE_MS, it is dropped; visible again, it reopens. When the
+// network drops it, it reconnects: at once the first time, then with backoff.
+// After GIVE_UP retries in a row that never opened (refused, or no network) it
+// waits for a wake: the network back (online), the page visible or restored
+// from the back-forward cache (pageshow), or update(). A close the hub meant
+// (4xxx) is never retried, by a timer or by online.
 //
 // Presence: the page names its node (?node= on connect, then {type:"page",
 // node} when box.setTarget moves it); the hub's presence frames go to
@@ -40,6 +42,13 @@ import {
 
 /** Hidden this long before the socket is dropped. */
 export const IDLE_MS = 30_000;
+/** Reconnect delays: about 1 s, doubling to 60 s at most. */
+const RETRY_MS = 1000;
+const MAX_RETRY_MS = 60_000;
+/** Retries in a row that never opened before waiting for a wake. */
+const GIVE_UP = 10;
+/** Up this long, a socket was a good one: its drop starts the backoff over. */
+const STABLE_MS = 5000;
 
 export type HubOptions = {
   /** The hub's page-socket URL (ws:// or wss://, or a path on this origin). */
@@ -115,7 +124,10 @@ export function hubTransport(opts: HubOptions): Transport {
     return `${location.pathname} ${standalone}${navigator.userAgent}`;
   };
   let sentLabel = "";
-  const opened = new WeakSet<WebSocket>();
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let drops = 0; // in a row, for the delay
+  let unopened = 0; // in a row, for GIVE_UP
+  let refused = false; // the hub's last word was a 4xxx close
   const wanted = () =>
     !!sink && document.visibilityState === "visible" && (opts.wanted?.() ?? true);
 
@@ -154,6 +166,9 @@ export function hubTransport(opts: HubOptions): Transport {
 
   const connect = () => {
     if (ws) return;
+    clearTimeout(retry);
+    refused = false;
+    let openedAt: number | undefined;
     const label = (sentLabel = pageLabel());
     const initialNode = opts.node?.() ?? "/";
     const sock = new WebSocket(socketUrl(opts.url, label, initialNode));
@@ -161,7 +176,8 @@ export function hubTransport(opts: HubOptions): Transport {
     sink?.status("connecting");
     sock.onopen = () => {
       if (ws !== sock) return;
-      opened.add(sock);
+      openedAt = performance.now();
+      unopened = 0;
       const latestNode = opts.node?.() ?? "/";
       if (latestNode !== initialNode) send(sock, { type: "page", node: latestNode });
       sink?.status("live");
@@ -189,20 +205,36 @@ export function hubTransport(opts: HubOptions): Transport {
       if (typeof msg.code !== "string") return;
       void run(sock, msg.id, msg.to, msg.code);
     };
-    // Dropped by the network: reopen if still wanted. One that never opened
-    // was refused, and one the hub closed on purpose (4xxx) stays closed,
-    // until the next visibility change or update().
+    // Dropped by the network: reopen if still wanted, at once after the first
+    // drop, then backing off. A refusal looks like a dead network from here,
+    // so one that never opened is retried too, GIVE_UP times. One the hub
+    // closed on purpose (4xxx) stays closed until the next visibility change
+    // or update().
     sock.onclose = (e) => {
       if (ws !== sock) return;
       ws = null;
+      refused = e.code >= 4000;
+      if (openedAt === undefined) unopened++;
+      else if (performance.now() - openedAt >= STABLE_MS) drops = 0;
       sink?.status("offline");
       opts.onPresence?.(null);
-      if (opened.has(sock) && e.code < 4000 && wanted()) connect();
+      // (ws: a status listener may have called update() already.)
+      if (ws || refused || unopened > GIVE_UP || !wanted()) return;
+      if (openedAt !== undefined && drops === 0) {
+        drops = 1;
+        return connect();
+      }
+      // Jittered, so a hub's pages do not all come back in step.
+      drops = Math.max(drops, 1);
+      const delay = Math.min(MAX_RETRY_MS, RETRY_MS * 2 ** (drops++ - 1));
+      clearTimeout(retry);
+      retry = setTimeout(check, delay * (0.5 + Math.random() / 2));
     };
   };
 
   const disconnect = () => {
     clearTimeout(idle);
+    clearTimeout(retry);
     const sock = ws;
     ws = null;
     if (sock) {
@@ -212,11 +244,28 @@ export function hubTransport(opts: HubOptions): Transport {
     sock?.close();
   };
 
-  const update = () => {
+  const check = () => {
     clearTimeout(idle);
+    clearTimeout(retry);
     if (wanted()) connect();
     else if (!sink || !(opts.wanted?.() ?? true)) disconnect();
     else if (ws) idle = setTimeout(disconnect, IDLE_MS);
+  };
+
+  // A wake: check now, with the backoff started over, also when a try is under
+  // way (it may have been the last). Not while a socket is open: a host may
+  // call update() at any time, and a hub that accepts and drops needs the pause.
+  const update = () => {
+    if (ws?.readyState !== WebSocket.OPEN) drops = unopened = 0;
+    check();
+  };
+
+  // The network is back. A socket that still claims to be open is left alone:
+  // the hub gives a second one a new page id while it holds the first, and
+  // the tab would lose its grants.
+  const online = () => {
+    drops = unopened = 0;
+    if (!refused && wanted()) connect();
   };
 
   // Client-side navigation: tell the hub this page's new label (debounced),
@@ -250,9 +299,11 @@ export function hubTransport(opts: HubOptions): Transport {
       }
       document.addEventListener("visibilitychange", update);
       addEventListener("pageshow", update);
+      addEventListener("online", online);
       unhook.push(() => {
         document.removeEventListener("visibilitychange", update);
         removeEventListener("pageshow", update);
+        removeEventListener("online", online);
       });
       update();
     },

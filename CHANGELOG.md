@@ -73,6 +73,17 @@
   "@/" node list is plain rows and the attached chip keeps only its rail. The
   - menu drops its border (its shadow is its edge).
 
+### Fixed
+
+- **The chat comes back by itself after a network drop.** `hubTransport`
+  reconnected once, at once: with the network still down, the chat stayed
+  offline until the page was hidden and shown. It now retries with jittered
+  backoff (about 1 s doubling to 60 s) while the page is visible and
+  `wanted()`, and at once on `online`. After 10 retries in a row that never
+  opened it waits for a wake. A hub that accepts and drops is no longer
+  redialled without a pause. A refused page (HTTP 403) looks like a network
+  failure to a browser, so it is retried too; a 4xxx close still is not.
+
 ## 0.2.0 (2026-11-03)
 
 ### Added

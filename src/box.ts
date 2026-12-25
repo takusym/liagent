@@ -1137,7 +1137,9 @@ export class ChatBox extends Base {
     this._friend = s.friend;
     this._notice = s.notice;
     this._warning = s.warning;
-    if (changed("status") || changed("listeners")) this.renderStatus();
+    // Offline and connecting look the same: a retry must not rebuild an open
+    // menu, which would take the keyboard focus out of it.
+    if (!p || (p.status === "live") !== this._live || changed("listeners")) this.renderStatus();
     if (changed("nodes")) this.renderAim();
     if (changed("sessions") || changed("evalRan")) this.renderEvals();
     if (changed("pending") || changed("pages") || changed("self") || changed("friend"))

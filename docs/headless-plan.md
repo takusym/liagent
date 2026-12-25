@@ -97,7 +97,7 @@ all wrap it in a few lines.
 
 `hubTransport(opts)` is today's `connectHub` with the box removed: the
 socket only while the page is visible, the idle drop, reconnect rules
-(none after a 4xxx code or a refusal), the tab's page id in
+(none after a 4xxx code), the tab's page id in
 sessionStorage, tracking client-side navigation, and eval (still off unless
 `evalCode: true`). A transport is a small interface:
 
