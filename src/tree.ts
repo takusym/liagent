@@ -171,7 +171,9 @@ export type LiveTreeOptions = OverlayOptions & {
  * The outline with live progress laid over it: the base as it loads, then
  * the overlay again on every hub message, with `meta.live` while the hub's
  * socket is up. Without the hub (not deployed, not a reader) the outline
- * shows as it is. Never polls.
+ * shows as it is. Subscribed again (the box's tree opened again), it starts
+ * from the last nodes it had, until the new socket's snapshot replaces them.
+ * Never polls.
  */
 export function liveTreeSource(opts: LiveTreeOptions): TreeSource {
   const { base, progress, ...overlay } = opts;
@@ -181,10 +183,11 @@ export function liveTreeSource(opts: LiveTreeOptions): TreeSource {
       : "subscribe" in progress
         ? progress
         : progressFeed(progress);
+  let last: Parameters<typeof overlayProgress>[1] = [];
   return {
     subscribe(onUpdate, onError) {
       let root: TreeNode | null = null;
-      let rows: Parameters<typeof overlayProgress>[1] = [];
+      let rows = last;
       let live = false;
       const push = () => root && onUpdate(overlayProgress(root, rows, overlay), { live });
       const stopBase = watchTree(
@@ -197,7 +200,7 @@ export function liveTreeSource(opts: LiveTreeOptions): TreeSource {
         (e) => onError?.(e),
       );
       const stopFeed = feed.subscribe((view, isLive) => {
-        rows = view.rows;
+        rows = last = view.rows;
         live = isLive;
         push();
       });

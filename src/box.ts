@@ -2608,8 +2608,9 @@ export class ChatBox extends Base {
       if (was !== undefined) scroller.scrollTop += row.getBoundingClientRect().top - was;
     }
   }
+  /** Draws the tree while it shows; opening it draws the newest one. */
   private renderTree() {
-    if (!this.root) return;
+    if (!this.root || this.panel !== "tree") return;
     const body = this.els.tbody!;
     const t = this.treeText;
     body.replaceChildren(
@@ -2978,8 +2979,11 @@ export class ChatBox extends Base {
     if (p === this.panel) return;
     const opening = p === "tree" && this.panel !== "tree";
     this.panel = p;
-    // Opening the tree loads it again (no polling).
-    if (opening) this.loadTree();
+    // Opening the tree shows what it has and loads it again (no polling).
+    if (opening) {
+      this.renderTree();
+      this.loadTree();
+    }
     this.renderLayout();
     this.renderMenu();
     this.renderActions();

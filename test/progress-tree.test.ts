@@ -158,11 +158,13 @@ describe("liveTreeSource", () => {
         e?: (x: unknown) => void,
       ) => () => void;
     };
-    const off = src.subscribe(
-      (v, m) => updates.push({ nodes: (v as TreeNode).children, live: m?.live }),
-      (e) => errors.push(e),
-    );
-    return { socks, timers, updates, errors, off, feed, wake: () => wake?.() };
+    const subscribe = () =>
+      src.subscribe(
+        (v, m) => updates.push({ nodes: (v as TreeNode).children, live: m?.live }),
+        (e) => errors.push(e),
+      );
+    const off = subscribe();
+    return { socks, timers, updates, errors, off, subscribe, feed, wake: () => wake?.() };
   };
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -215,6 +217,40 @@ describe("liveTreeSource", () => {
     expect(h.socks).toHaveLength(n + 1);
     h.off();
     h.socks.at(-1)!.onclose?.({});
+  });
+
+  it("subscribed again and again: the new base with the last nodes, then only the snapshot's", async () => {
+    let round = 0;
+    const h = make(() => `## /base-${round}`);
+    const titles = () => h.updates.at(-1)!.nodes.map((n) => n.title);
+    const snapshot = (...ids: string[]) =>
+      h.socks.at(-1)!.onmessage?.({
+        data: JSON.stringify({
+          type: "snapshot",
+          entries: ids.map((id) => entry({ id, task: id })),
+          log: [],
+        }),
+      });
+    await flush();
+    snapshot("/live-0");
+    let { off } = h;
+    for (round = 1; round <= 3; round++) {
+      off();
+      expect(h.socks.at(-1)!.closed).toBe(true);
+      off = h.subscribe();
+      expect(h.socks).toHaveLength(round + 1);
+      await flush();
+      expect(titles()).toEqual([`/base-${round}`, `/live-${round - 1}`]);
+      expect(h.updates.at(-1)!.live).toBe(false);
+      snapshot(`/live-${round}`);
+      expect(titles()).toEqual([`/base-${round}`, `/live-${round}`]);
+      expect(h.updates.at(-1)!.live).toBe(true);
+    }
+    snapshot(); // everything was pruned: the next subscription has nothing to start from
+    off();
+    h.subscribe();
+    await flush();
+    expect(titles()).toEqual(["/base-4"]);
   });
 });
 
@@ -279,6 +315,29 @@ describe("liveTreeSource with other bases", () => {
     stop();
     expect(pushBase).toBeUndefined();
     expect(listeners).toHaveLength(0);
+  });
+
+  it("keeps each subscriber's nodes its own", () => {
+    const bases: ((v: string) => void)[] = [];
+    const feeds: ((v: { rows: ProgressEntry[]; log: never[] }, live: boolean) => void)[] = [];
+    const src = liveTreeSource({
+      base: { subscribe: (f) => (bases.push(f), () => {}) },
+      progress: { subscribe: (f) => (feeds.push(f), () => {}), resolve: () => false },
+    });
+    const seen: string[][] = [];
+    for (const i of [0, 1])
+      watchTree(
+        src,
+        {},
+        (r) => (seen[i] = r.children.map((n) => n.title)),
+        () => {},
+      );
+    const view = (id: string) => ({ rows: [entry({ id, task: id })], log: [] as never[] });
+    feeds[0]!(view("/old"), true);
+    feeds[1]!(view("/new"), true);
+    feeds[0]!(view("/old"), false); // the first one's socket is lost
+    bases[1]!("## /a");
+    expect(seen[1]).toEqual(["/a", "/new"]);
   });
 
   it("does nothing on wake outside a browser", () => {

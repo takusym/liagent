@@ -66,6 +66,13 @@
   region says Listening / Agent speaking for screen readers (`micLive`).
   `MicStrings.rec` is removed; `liveListening` and `liveSpeaking` are new.
 
+- **The state tree opens with what it had.** With `liveTreeSource`, opening
+  it showed the base outline alone ("The tree is empty." for an empty one)
+  until the hub's snapshot came, and could lose the focused node. It now shows
+  the last nodes at once and keeps the focus. It still loads again each time it
+  opens, on a new socket whose snapshot replaces them. Closed, the tree is no
+  longer drawn on every progress message.
+
 - **One frame while typing.** While the typing glass is up it is the frame,
   so the bar's own box is no longer drawn inside it: its border turns
   transparent (the width stays, so nothing moves), its tint and blur go, and

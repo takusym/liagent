@@ -703,9 +703,10 @@ A node `/words/prefetch` updates the outline's `## /words` › `prefetch` item
 (status, assignee, needs-you flag, pct, ETA and latest note, PR and links) or
 adds it there; slug ids go under a "Live" heading. The socket opens only if
 your `reader(req)` lets this page in; otherwise the outline shows as it is.
-It reconnects with backoff and never polls. `overlayProgress(root, entries)`
-is the pure function behind it, and `progressFeed({ url })` the socket
-(`feed.resolve(id)` checks a node off).
+It reconnects with backoff and never polls. Opened again, the box's Tree view
+starts from the last nodes it had, until the new socket's snapshot replaces
+them. `overlayProgress(root, entries)` is the pure function behind it, and
+`progressFeed({ url })` the socket (`feed.resolve(id)` checks a node off).
 
 ### Voice input and output
 
