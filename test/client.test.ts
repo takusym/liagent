@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { connectHub, hubTransport } from "../src/client.ts";
 import { createChat } from "../src/core.ts";
 
@@ -113,16 +113,116 @@ describe("hubTransport", () => {
     expect(FakeWS.all[1]!.url).toContain("page=page-123");
   });
 
-  it("never reconnects after a 4xxx close or a refusal", () => {
-    const chat = createChat({ transport: hubTransport(opts) });
-    chat.start();
-    FakeWS.all[0]!.drop(); // never opened: refused
-    expect(FakeWS.all.length).toBe(1);
-    chat.update();
-    FakeWS.all[1]!.open();
-    FakeWS.all[1]!.drop(4403);
-    expect(FakeWS.all.length).toBe(2);
-    expect(chat.getState().status).toBe("offline");
+  describe("reconnecting", () => {
+    const last = () => FakeWS.all.at(-1)!;
+    const wake = (t: string) => win.get(t)?.forEach((f) => f());
+    const start = (more = {}) => {
+      const chat = createChat({ transport: hubTransport({ ...opts, ...more }) });
+      chat.start();
+      return chat;
+    };
+    beforeEach(() => void jest.useFakeTimers());
+    afterEach(() => void jest.useRealTimers());
+
+    it("never redials after a 4xxx close, by a timer or by online; update() does", () => {
+      const chat = start();
+      last().open();
+      last().drop(4403);
+      jest.advanceTimersByTime(600_000);
+      wake("online");
+      expect(FakeWS.all.length).toBe(1);
+      expect(chat.getState().status).toBe("offline");
+      chat.update();
+      expect(FakeWS.all.length).toBe(2);
+      chat.close();
+    });
+
+    it("retries one that never opened after a delay, not at once", () => {
+      const chat = start();
+      last().drop();
+      jest.advanceTimersByTime(499);
+      expect(FakeWS.all.length).toBe(1);
+      jest.advanceTimersByTime(501);
+      expect(FakeWS.all.length).toBe(2);
+      last().open();
+      expect(chat.getState().status).toBe("live");
+      jest.advanceTimersByTime(600_000);
+      expect(FakeWS.all.length).toBe(2);
+      chat.close();
+    });
+
+    it("gives up after 10 retries that never opened, until a wake", () => {
+      const chat = start();
+      for (let i = 0; i < 20; i++) {
+        if (last().readyState === 0) last().drop();
+        jest.advanceTimersByTime(60_000);
+      }
+      expect(FakeWS.all.length).toBe(11);
+      wake("online");
+      expect(FakeWS.all.length).toBe(12);
+      last().drop(); // the backoff started over
+      jest.advanceTimersByTime(1000);
+      expect(FakeWS.all.length).toBe(13);
+      chat.close();
+    });
+
+    it("backs off from a hub that accepts and drops, and starts over after a good socket", () => {
+      const chat = start();
+      for (let i = 0; i < 600; i++) {
+        if (last().readyState === 0) {
+          last().open();
+          last().drop();
+        }
+        jest.advanceTimersByTime(100);
+      }
+      expect(FakeWS.all.length).toBeGreaterThan(5);
+      expect(FakeWS.all.length).toBeLessThan(10);
+      chat.update();
+      last().open();
+      jest.advanceTimersByTime(5000);
+      const n = FakeWS.all.length;
+      last().drop();
+      expect(FakeWS.all.length).toBe(n + 1); // at once
+      chat.close();
+    });
+
+    it("online redials now instead of waiting, and leaves an open socket alone", () => {
+      const chat = start();
+      last().drop();
+      wake("online");
+      expect(FakeWS.all.length).toBe(2);
+      last().open();
+      wake("online");
+      jest.advanceTimersByTime(60_000);
+      expect(FakeWS.all.length).toBe(2);
+      expect(last().readyState).toBe(1);
+      chat.close();
+    });
+
+    it("does not retry while hidden or unwanted, nor after stop", async () => {
+      let want = true;
+      const chat = start({ wanted: () => want });
+      last().drop();
+      doc.visibilityState = "hidden";
+      jest.advanceTimersByTime(60_000); // the timer itself re-checks
+      wake("online");
+      expect(FakeWS.all.length).toBe(1);
+      doc.visibilityState = "visible";
+      doc.fire();
+      expect(FakeWS.all.length).toBe(2);
+      last().drop();
+      want = false;
+      jest.advanceTimersByTime(60_000);
+      expect(FakeWS.all.length).toBe(2);
+      want = true;
+      chat.update();
+      last().drop();
+      chat.stop();
+      await Promise.resolve();
+      jest.advanceTimersByTime(60_000);
+      expect(FakeWS.all.length).toBe(3);
+      expect(win.get("online")?.size).toBe(0);
+    });
   });
 
   it("runs eval only with evalCode, and reports the result", async () => {
