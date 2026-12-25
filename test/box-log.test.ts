@@ -1,7 +1,7 @@
 import { UI_EN, uiStrings } from "../src/ui-strings.ts";
-import { describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import { barWheel, ChatBox, olderLines } from "../src/box.ts";
-import type { ChatMessage } from "../src/protocol.ts";
+import { CHAT_HISTORY, type ChatMessage, type Sender } from "../src/protocol.ts";
 import { FakeEl, installFakeDocument } from "./fake-dom.ts";
 
 installFakeDocument();
@@ -190,6 +190,275 @@ describe("channels in the log", () => {
     box.channelFilter = "分支";
     expect(self.floats.size).toBe(0);
     self.clearFloats();
+  });
+});
+
+describe("rows are kept while they show the same", () => {
+  const ids = (lis: FakeEl[]) => lis.map((li) => li.dataset.id);
+  /** Which of the rows drawn before are still the same elements. */
+  const kept = (before: FakeEl[], after: FakeEl[]) =>
+    ids(after.filter((li) => before.includes(li)));
+  const many = (n: number) => Array.from({ length: n }, (_, i) => line(i + 1));
+
+  it("a new line keeps every other row", () => {
+    const { box, lines } = logBox(many(3));
+    const before = lines();
+    box.push(line(4));
+    expect(ids(lines())).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(kept(before, lines())).toEqual(["m1", "m2", "m3"]);
+  });
+  it("at the history's cap the oldest row goes, the rest stay in order", () => {
+    const { box, lines } = logBox(many(CHAT_HISTORY));
+    const before = lines();
+    box.push(line(CHAT_HISTORY + 1));
+    expect(ids(lines())).toEqual(box.messages.map((m) => m.id));
+    expect(kept(before, lines()).length).toBe(CHAT_HISTORY - 1);
+  });
+  it("the hint goes with the first line and comes back without any", () => {
+    const { box, log, lines } = logBox([]);
+    expect(log.children.length).toBe(1);
+    box.push(line(1));
+    expect(log.children).toEqual(lines());
+    box.messages = [];
+    expect(lines()).toEqual([]);
+    expect(log.querySelectorAll("li.hint").length).toBe(1);
+  });
+  it("an edit draws only its own row again, in its place", () => {
+    const { box, lines } = logBox(many(3));
+    const before = lines();
+    box.edit({
+      id: "m2",
+      thread: "owner",
+      text: "polished",
+      raw: "line 2",
+      edited: { at: 1, by: "a", count: 1 },
+    });
+    expect(ids(lines())).toEqual(["m1", "m2", "m3"]);
+    expect(kept(before, lines())).toEqual(["m1", "m3"]);
+    expect(lines()[1]!.textContent).toContain("polished");
+    // Its mark shows the raw text: again only that row.
+    const drawn = lines();
+    lines()[1]!.querySelector("button.polished")!.fire("click");
+    expect(kept(drawn, lines())).toEqual(["m1", "m3"]);
+    expect(lines()[1]!.textContent).toContain("line 2");
+  });
+  it("the same history again (new objects) keeps every row; a changed or reordered one is right", () => {
+    const { box, lines } = logBox(many(3));
+    const before = lines();
+    box.messages = many(3);
+    expect(lines()).toEqual(before);
+    expect(kept(before, lines())).toEqual(["m1", "m2", "m3"]);
+    box.messages = [line(3), { ...line(1), text: "other" }, line(2)];
+    expect(ids(lines())).toEqual(["m3", "m1", "m2"]);
+    expect(lines()[1]!.textContent).toContain("other");
+  });
+  it("an id twice in the history draws two rows, every time", () => {
+    const { box, lines } = logBox([line(1), { ...line(1), text: "twin" }, line(2)]);
+    for (let i = 0; i < 2; i++) {
+      expect(ids(lines())).toEqual(["m1", "m1", "m2"]);
+      expect(lines()[1]!.textContent).toContain("twin");
+      box.messages = [...box.messages];
+    }
+  });
+  it("the channel filter keeps the rows it shows", () => {
+    const { box, lines } = logBox(many(4));
+    box.channelOf = (m) => ({ label: Number(m.id.slice(1)) % 2 ? "odd" : "even", color: "red" });
+    const before = lines();
+    box.channelFilter = "even";
+    expect(kept(before, lines())).toEqual(["m2", "m4"]);
+    box.channelFilter = null;
+    expect(ids(lines())).toEqual(["m1", "m2", "m3", "m4"]);
+  });
+  it("collapsed-count moves on with the lines, on the same rows", () => {
+    const { box, lines } = logBox(many(3));
+    box.collapsedCount = 2;
+    const before = lines();
+    box.push(line(4));
+    expect(kept(before, lines()).length).toBe(3);
+    expect(lines().map((li) => li.classList.contains("older"))).toEqual([true, true, false, false]);
+  });
+
+  it("host resolvers are asked on each message: a new answer shows without a setter", () => {
+    const { box, lines } = logBox([line(1), { ...line(2), from: "friend" }, line(3)]);
+    let name = "Ada";
+    let label = "one";
+    box.avatarFor = (): Sender => ({ name });
+    box.channelOf = () => ({ label, color: "red" });
+    box.push(line(5));
+    expect(lines()[1]!.textContent).toContain("Ada: ");
+    name = "Grace";
+    box.push(line(6));
+    expect(lines()[1]!.textContent).toContain("Grace: ");
+    expect(lines()[0]!.textContent).toContain("【one】");
+    label = "two";
+    box.push(line(7));
+    expect(lines().every((li) => li.textContent.includes("【two】"))).toBe(true);
+  });
+  it("with a ctxRenderer the lines that carry ctx are drawn on each message", () => {
+    const { box, lines } = logBox([
+      line(1),
+      { ...line(2), ctx: { row: 1 } },
+      { ...line(3), text: '[ctx] {"row":2}' },
+    ]);
+    let title = "first";
+    box.ctxRenderer = () => ({ title });
+    const chips = () => lines().map((li) => li.querySelector("button.ctx")?.title);
+    expect(chips()).toEqual([undefined, "first", "first"]);
+    const before = lines();
+    title = "second";
+    box.push(line(4));
+    expect(chips().slice(0, 3)).toEqual([undefined, "second", "second"]);
+    expect(kept(before, lines())).toEqual(["m1"]);
+    box.ctxRenderer = null;
+    expect(chips()[1]).toBe("#1");
+  });
+  it("a file's address is asked for on each message", () => {
+    const { box, lines } = logBox([
+      { ...line(2), attachments: [{ id: "f", name: "a.zip", type: "application/zip", size: 1 }] },
+    ]);
+    let v = 1;
+    (box as unknown as { _files: unknown })._files = { url: () => `/f?v=${v}` };
+    box.push(line(4));
+    v = 2;
+    box.push(line(6));
+    expect(lines()[0]!.querySelector("a.fname")!.href).toBe("/f?v=2");
+  });
+  it("an agentAvatar element changed in place shows on the next message", () => {
+    const { box, lines } = logBox([line(1)]);
+    const logo = new FakeEl("svg");
+    Object.defineProperty(logo, "outerHTML", { get: () => `<svg>${logo.textContent}</svg>` });
+    logo.textContent = "A";
+    box.agentAvatar = logo as unknown as Element;
+    logo.textContent = "B";
+    box.push(line(2));
+    expect(lines()[0]!.querySelector("span.av")!.textContent).toBe("B");
+  });
+  it("new strings and a new day draw the rows again", () => {
+    const { box, lines } = logBox([{ ...line(1), at: new Date(2026, 0, 1, 9, 5, 7).getTime() }]);
+    setSystemTime(new Date(2026, 0, 1, 12));
+    box.push(line(2));
+    expect(lines()[0]!.title).toBe("09:05:07");
+    setSystemTime(new Date(2026, 0, 2, 12));
+    box.push(line(3));
+    expect(lines()[0]!.title).toBe("2026-01-01 09:05");
+    const before = lines();
+    (box as unknown as { _strings: object })._strings = { polished: "neu" };
+    box.push(line(4));
+    expect(kept(before, lines())).toEqual([]);
+  });
+  afterEach(() => void setSystemTime());
+});
+
+describe("an avatar URL that fails", () => {
+  afterEach(() => void setSystemTime());
+  const logo = "https://host.example.test/logo.png";
+  const pics = (lis: FakeEl[]) => lis.map((li) => li.querySelector("img.av")?.src);
+  function broken() {
+    const b = logBox([line(1), line(3)]);
+    b.box.agentAvatar = logo;
+    expect(pics(b.lines())).toEqual([logo, logo]);
+    for (const li of b.lines()) li.querySelector("img.av")!.fire("error");
+    expect(pics(b.lines())).toEqual([undefined, undefined]);
+    return b;
+  }
+  const at = (ms: number) => setSystemTime(new Date(1_800_000_000_000 + ms));
+
+  it("is not asked for again by the next messages, then retried after a few minutes", () => {
+    at(0);
+    const { box, lines } = broken();
+    box.push(line(5));
+    at(60_000);
+    box.push(line(7));
+    expect(pics(lines())).toEqual([undefined, undefined, undefined, undefined]);
+    at(5 * 60_000 + 1);
+    box.push(line(9));
+    expect(pics(lines())).toEqual([logo, logo, logo, logo, logo]);
+  });
+  it("is retried after a quiet spell with nothing drawn in between", () => {
+    at(0);
+    const { box, lines } = broken();
+    at(5 * 60_000 + 1);
+    box.push(line(5));
+    expect(pics(lines())).toEqual([logo, logo, logo]);
+  });
+  it("falls through to the next URL", () => {
+    const { box, lines } = logBox([line(1)]);
+    box.agentAvatar = [logo, "/b.png"];
+    lines()[0]!.querySelector("img.av")!.fire("error");
+    expect(pics(lines())).toEqual(["/b.png"]);
+    box.push(line(3));
+    expect(pics(lines())).toEqual(["/b.png", "/b.png"]);
+  });
+  it("is retried once back online, or when the avatars are set", () => {
+    for (const mend of [
+      (b: ChatBox) => (b as unknown as { backOnline(): void }).backOnline(),
+      (b: ChatBox) => (b.avatarFor = () => null),
+      (b: ChatBox) => (b.userAvatar = "/me.png"),
+      (b: ChatBox) => ((b.agentAvatar = null), (b.agentAvatar = logo)),
+    ]) {
+      const { box, lines } = broken();
+      mend(box);
+      box.push(line(5));
+      expect(pics(lines())).toEqual([logo, logo, logo]);
+    }
+  });
+});
+
+describe("when the log is drawn", () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const raf = g.requestAnimationFrame;
+  beforeAll(() => void (g.requestAnimationFrame = () => 0));
+  afterAll(() => void (g.requestAnimationFrame = raf));
+  /** A logBox whose other render steps do nothing, counting how often the log is drawn. */
+  function counted(messages: ChatMessage[]) {
+    const b = logBox(messages);
+    const self = b.box as unknown as Record<string, unknown> & {
+      drawLog(): void;
+      setOpen(v: boolean): void;
+    };
+    const proto = ChatBox.prototype as unknown as Record<string, () => void>;
+    const settled: string[] = [];
+    for (const k of Object.getOwnPropertyNames(proto))
+      if (/^render(?!Log$|All$)/.test(k)) self[k] = () => {};
+    for (const k of ["write", "fit", "addFloat", "placeFloat", "loadTree", "build"])
+      self[k] = () => {};
+    self.renderLayout = () => settled.push("layout");
+    self.tryRestore = () => settled.push("restore");
+    self.style = {};
+    let draws = 0;
+    self.drawLog = () => (draws++, proto.drawLog!.call(b.box));
+    return { ...b, self, settled, draws: () => draws };
+  }
+
+  it("minimized, a new line draws nothing; opening draws once, then restores the scroll", () => {
+    const { box, self, lines, settled, draws } = counted([line(1), line(2)]);
+    self.setOpen(false);
+    box.push(line(3));
+    box.messages = [...box.messages, line(4)];
+    expect(draws()).toBe(0);
+    self.restoreTo = { id: "m2", dy: 0 };
+    settled.length = 0;
+    self.setOpen(true);
+    expect(draws()).toBe(1);
+    expect(lines().map((li) => li.dataset.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    // Again after the layout: only then does the column have a size.
+    expect(settled.slice(-2)).toEqual(["layout", "restore"]);
+  });
+  it("the first mount draws once", () => {
+    const { box, self, draws } = counted([line(1)]);
+    const doc = document as unknown as Record<string, unknown>;
+    const { addEventListener: onDoc } = doc;
+    const { addEventListener: onWin } = g;
+    doc.addEventListener = g.addEventListener = () => {};
+    try {
+      self.root = undefined;
+      self.attachShadow = () => ({});
+      box.connectedCallback();
+    } finally {
+      doc.addEventListener = onDoc;
+      g.addEventListener = onWin;
+    }
+    expect(draws()).toBe(1);
   });
 });
 

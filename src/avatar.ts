@@ -37,14 +37,19 @@ export function avatarSrcs(src: AvatarSrc | null | undefined): string[] {
   return [];
 }
 
+/** Made once: a new one per line costs more than the rest of the row. */
+let graphemes: Intl.Segmenter | undefined;
+
 /** The fallback's letter: the name's first grapheme, upper-cased; "?" for none. */
 export function initialOf(name: string | undefined): string {
   const s = (name ?? "").trim();
   if (!s) return "?";
   const Seg = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
   const first = Seg
-    ? (new Seg(undefined, { granularity: "grapheme" }).segment(s)[Symbol.iterator]().next().value
-        ?.segment ?? s[0])
+    ? ((graphemes ??= new Seg(undefined, { granularity: "grapheme" }))
+        .segment(s)
+        [Symbol.iterator]()
+        .next().value?.segment ?? s[0])
     : (Array.from(s)[0] ?? s);
   return (first ?? s).toLocaleUpperCase();
 }

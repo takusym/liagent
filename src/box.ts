@@ -254,7 +254,14 @@ import {
 } from "./input.ts";
 import { TREE_STRINGS_EN, type TreeSource, type TreeStrings, watchTree } from "./tree.ts";
 import { type TreeNode, frontier } from "./state-tree.ts";
-import { type AvatarSrc, type Sender, avatarColors, initialOf, lineAvatar } from "./avatar.ts";
+import {
+  type AvatarSrc,
+  type LineAvatar,
+  type Sender,
+  avatarColors,
+  initialOf,
+  lineAvatar,
+} from "./avatar.ts";
 import {
   type CtxRenderer,
   ctxChipEls,
@@ -262,7 +269,13 @@ import {
   legacyCtxView,
   parseLegacyCtx,
 } from "./ctx-chip.ts";
-import { type ChannelOf, channelFor, channelTagEl, filterByChannel } from "./channel-tag.ts";
+import {
+  type Channel,
+  type ChannelOf,
+  channelFor,
+  channelTagEl,
+  filterByChannel,
+} from "./channel-tag.ts";
 import { TREE_CHIPS_CSS, navIndexOf, renderTreeChips } from "./tree-chips.ts";
 import {
   type TreeNavEvent,
@@ -302,6 +315,8 @@ import type { Assignee } from "./state-tree.ts";
 
 /** A scroll this soon after the user's wheel, touch, pointer or key is theirs. */
 const USER_SCROLL_MS = 1000;
+/** How long an avatar URL that failed is not asked for again. */
+const AVATAR_RETRY_MS = 5 * 60_000;
 
 export { pageHint, when } from "./format.ts";
 export {
@@ -960,6 +975,14 @@ export class ChatBox extends Base {
   /** The chat state last drawn. */
   private seen?: ChatState;
   private _messages: ChatMessage[] = [];
+  /** The log's drawn rows by message id, kept while what they show is the same. */
+  private rows = new Map<string, LogRow>();
+  /** What every row shares (the strings, the agent's logo element) as last drawn. */
+  private rowsLook = "";
+  /** Avatar URLs that failed, and when: skipped for AVATAR_RETRY_MS. */
+  private brokenAvatars = new Map<string, number>();
+  /** The avatarFor last drawn with: another one may mend a broken URL. */
+  private drawnAvatarFor?: (m: ChatMessage) => Sender | null | undefined;
   private _channelOf: ChannelOf<ChatMessage> | null = null;
   private _channelFilter: string | null = null;
   private _live = false;
@@ -1388,6 +1411,8 @@ export class ChatBox extends Base {
   set agentAvatar(v: AvatarSrc | Element | null | undefined) {
     if (same(this._agentAvatar, v ?? null)) return;
     this._agentAvatar = v ?? null;
+    this.rows.clear();
+    this.brokenAvatars.clear();
     this.renderLog();
   }
   get agentAvatar() {
@@ -1413,6 +1438,7 @@ export class ChatBox extends Base {
   private setUser<K extends keyof Sender>(k: K, v: Sender[K]) {
     if (same(this._user[k], v)) return;
     this._user = { ...this._user, [k]: v };
+    if (k === "avatar") this.brokenAvatars.clear();
     this.renderLog();
   }
   /**
@@ -1638,6 +1664,7 @@ export class ChatBox extends Base {
     addEventListener("orientationchange", this.relayout);
     globalThis.visualViewport?.addEventListener("resize", this.relayout);
     document.addEventListener("visibilitychange", this.pageHid);
+    addEventListener("online", this.backOnline);
     addEventListener("dragenter", this.dragEnter, true);
     addEventListener("dragleave", this.dragLeave, true);
     addEventListener("drop", this.dragDone, true);
@@ -1679,7 +1706,7 @@ export class ChatBox extends Base {
     this.root = this.attachShadow({ mode: "open" });
     this.build();
     this.messagesChanged();
-    this.renderAll();
+    this.renderAll(false);
     this.loadTree();
   }
 
@@ -1694,6 +1721,7 @@ export class ChatBox extends Base {
     removeEventListener("orientationchange", this.relayout);
     globalThis.visualViewport?.removeEventListener("resize", this.relayout);
     document.removeEventListener("visibilitychange", this.pageHid);
+    removeEventListener("online", this.backOnline);
     removeEventListener("dragenter", this.dragEnter, true);
     removeEventListener("dragleave", this.dragLeave, true);
     removeEventListener("drop", this.dragDone, true);
@@ -2032,6 +2060,8 @@ export class ChatBox extends Base {
     p.replaceChildren(...nodes);
   }
 
+  /** Avatars that failed offline are worth another try. */
+  private backOnline = () => this.brokenAvatars.clear();
   /** The page hid (another tab, the app in the background, the screen locked): stop reading. */
   private pageHid = () => {
     if (pageHidden()) this.stopSpeech("hidden");
@@ -2971,7 +3001,7 @@ export class ChatBox extends Base {
     this.open = v;
     this.write("open", v ? "1" : "0");
     this.messagesChanged();
-    this.renderAll();
+    this.renderAll(false);
     requestAnimationFrame?.(() => this.fit());
   }
   private setPanel(p: Panel) {
@@ -3003,14 +3033,16 @@ export class ChatBox extends Base {
       : this.ui.statusAgentOffline;
   }
 
-  private renderAll() {
+  /** Everything; `log` false when messagesChanged() has just drawn the lines. */
+  private renderAll(log = true) {
     if (!this.root) return;
     this.style.transform = `translate(${this.pos.x}px, ${this.pos.y}px)`;
     this.renderLayout();
     this.renderAsks();
     this.renderEvals();
     this.renderBusy();
-    this.renderLog();
+    if (log) this.renderLog();
+    else this.settleLog();
     this.renderInput();
     this.renderAim();
     this.renderPresence();
@@ -3341,84 +3373,168 @@ export class ChatBox extends Base {
   private shownByChannel(m: ChatMessage): boolean {
     return filterByChannel([m], this._channelOf, this._channelFilter).length > 0;
   }
+  /**
+   * Draw the log. A row whose content did not change stays the same element
+   * (a selection in it survives a new line); the host's resolvers are still
+   * asked for every line. Minimized, nothing is drawn: opening draws it.
+   */
   private renderLog() {
     if (!this.root) return;
+    if (this.open) {
+      this.drawLog();
+      this.settleLog();
+    }
+    this.renderStatus();
+  }
+  private drawLog() {
     const log = this.els.log!;
-    log.replaceChildren();
+    const logo = this._agentAvatar;
+    const look = JSON.stringify([
+      this.ui,
+      logo && typeof logo === "object" && "outerHTML" in logo ? logo.outerHTML : "",
+    ]);
+    if (look !== this.rowsLook) this.rows.clear();
+    this.rowsLook = look;
+    if (this.avatarFor !== this.drawnAvatarFor) this.brokenAvatars.clear();
+    this.drawnAvatarFor = this.avatarFor;
+    const rows = new Map<string, LogRow>();
+    const lis: HTMLElement[] = [];
     const shown = this.shownLines();
     if (this._messages.length === 0) {
       const li = document.createElement("li");
       li.className = "hint";
       li.textContent = this.tr("hintType", { s: DEBOUNCE_MS / 1000 });
-      log.append(li);
+      lis.push(li);
     } else if (shown.length === 0) {
       // A channel filter hides every line: say so, rather than a blank log.
       const li = document.createElement("li");
       li.className = "hint filtered";
       li.setAttribute("role", "status");
       li.textContent = this.tr("hintFiltered", { c: this._channelFilter ?? "" });
-      log.append(li);
+      lis.push(li);
     }
     // A game-style log: one line per message, avatar then text, no bubbles;
     // the time only on hover (long press on a phone).
     // collapsed-count counts over the lines shown, so a filter never hides them all.
     const older = olderLines(shown.length, this.collapsedCount);
     for (const [i, m] of shown.entries()) {
-      const li = document.createElement("li");
-      if (i < older) li.classList.add("older");
-      li.dataset.from = m.from;
-      li.dataset.id = m.id;
-      const who = lineAvatar(m, {
-        friend: this._friend,
-        user: this._user,
-        agentAvatar: this._agentAvatar,
-        avatarFor: this.avatarFor,
-      });
-      // The state-tree node a line belongs to: a muted subtitle and a left border by its hue.
-      const node = lineNode(m);
-      li.title = node ? `${when(m.at)} · ${who.name} · ${node.subtitle}` : when(m.at);
-      const text = document.createElement("span");
-      text.className = "text";
-      if (node) {
-        li.classList.add("node");
-        li.dataset.node = node.node;
-        li.style.setProperty("--node", node.border);
-        const sub = document.createElement("span");
-        sub.className = "sub";
-        sub.setAttribute("aria-hidden", "true");
-        sub.textContent = node.subtitle;
-        text.append(sub);
-      }
-      // Screen readers hear the name (and node) once, here; the avatar is hidden from them.
-      const sr = document.createElement("span");
-      sr.className = "sr";
-      sr.textContent = node ? `${who.name} (${node.subtitle}): ` : `${who.name}: `;
-      const ch = channelFor(this._channelOf, m);
-      if (ch) text.append(channelTagEl(document, ch));
-      text.append(
-        sr,
-        ...this.lineBody(m, () => {
-          this.renderLog();
-          this.renderFloatTexts();
-        }),
-      );
-      // The avatar's own tooltip hides the line's: it leads with the sending time too.
-      const av = avatarEl(
-        who.srcs,
-        who.node,
-        who.name,
-        initialOf(who.initialFrom),
-        who.seed,
-        0,
-        when(m.at),
-      );
-      li.append(av, text);
-      log.append(li);
+      // An id twice in the history: only its first line's row is kept.
+      const row = this.lineRow(m, rows.has(m.id) ? undefined : this.rows.get(m.id));
+      if (!rows.has(m.id)) rows.set(m.id, row);
+      row.li.classList.toggle("older", i < older);
+      lis.push(row.li);
     }
+    this.rows = rows;
+    // Only what changed moves: the gone rows first, then each new one into its place.
+    const keep = new Set<Element>(lis);
+    for (const li of Array.from(log.children)) if (!keep.has(li)) li.remove();
+    let at = log.firstElementChild;
+    for (const li of lis)
+      if (li === at) at = at.nextElementSibling;
+      else log.insertBefore(li, at);
+  }
+  /** Where the drawn log is scrolled: the position to restore, else its end if it was there. */
+  private settleLog() {
     if (this.restoreTo !== undefined) this.tryRestore();
     else if (this.open && this.atEnd) this.toEnd();
     this.onColumnScroll();
-    this.renderStatus();
+  }
+  /** A line's row: the one already drawn if it would show the same, else a new one. */
+  private lineRow(m: ChatMessage, old?: LogRow): LogRow {
+    const who = lineAvatar(m, {
+      friend: this._friend,
+      user: this._user,
+      agentAvatar: this._agentAvatar,
+      avatarFor: this.avatarFor,
+    });
+    who.srcs = who.srcs.filter((src) => !this.avatarBroken(src));
+    const ch = channelFor(this._channelOf, m);
+    const at = when(m.at);
+    const key = this.rowKey(m, at, who, ch);
+    if (old?.key && key && same(old.key, key)) return old;
+    const li = document.createElement("li");
+    const row: LogRow = { li, key };
+    li.dataset.from = m.from;
+    li.dataset.id = m.id;
+    // The state-tree node a line belongs to: a muted subtitle and a left border by its hue.
+    const node = lineNode(m);
+    li.title = node ? `${at} · ${who.name} · ${node.subtitle}` : at;
+    const text = document.createElement("span");
+    text.className = "text";
+    if (node) {
+      li.classList.add("node");
+      li.dataset.node = node.node;
+      li.style.setProperty("--node", node.border);
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.setAttribute("aria-hidden", "true");
+      sub.textContent = node.subtitle;
+      text.append(sub);
+    }
+    // Screen readers hear the name (and node) once, here; the avatar is hidden from them.
+    const sr = document.createElement("span");
+    sr.className = "sr";
+    sr.textContent = node ? `${who.name} (${node.subtitle}): ` : `${who.name}: `;
+    if (ch) text.append(channelTagEl(document, ch));
+    text.append(
+      sr,
+      ...this.lineBody(m, () => {
+        this.renderLog();
+        this.renderFloatTexts();
+      }),
+    );
+    // The avatar's own tooltip hides the line's: it leads with the sending time too.
+    const av = avatarEl(
+      who.srcs,
+      who.node,
+      who.name,
+      initialOf(who.initialFrom),
+      who.seed,
+      0,
+      at,
+      (src) => this.avatarBroke(src, row),
+    );
+    li.append(av, text);
+    return row;
+  }
+  /**
+   * Everything a row shows that can change, to compare; null when that cannot
+   * be told, so the row is always drawn anew (the host's ctxRenderer and files
+   * answer with more than data).
+   */
+  private rowKey(m: ChatMessage, at: string, who: LineAvatar, ch: Channel | null): RowKey | null {
+    if (this._ctxRenderer && (m.ctx || m.text.includes("[ctx]"))) return null;
+    if (this._files && m.attachments?.length) return null;
+    let content: string;
+    try {
+      content = JSON.stringify(m);
+    } catch {
+      return null;
+    }
+    return [
+      content,
+      at,
+      who.name,
+      who.initialFrom,
+      who.seed,
+      ch?.label,
+      ch?.color,
+      this.rawIds.has(m.id),
+      this.wholeQuotes.has(m.id),
+      [...this.openCtx].filter((k) => k.startsWith(`${m.id}#`)).join(),
+      ...who.srcs,
+    ];
+  }
+  private avatarBroken(src: string): boolean {
+    const at = this.brokenAvatars.get(src);
+    return at !== undefined && Date.now() - at < AVATAR_RETRY_MS;
+  }
+  /** A picture failed: not asked for again for a while, and its row is drawn anew next time. */
+  private avatarBroke(src: string, row: LogRow) {
+    for (const old of this.brokenAvatars.keys())
+      if (!this.avatarBroken(old)) this.brokenAvatars.delete(old);
+    this.brokenAvatars.set(src, Date.now());
+    row.key = null;
   }
 
   /**
@@ -4044,7 +4160,11 @@ export class ChatBox extends Base {
   }
 }
 
-/** The same avatar value: one reference, or lists with the same URLs. */
+/** What a drawn row shows (ChatBox.rowKey): the row is kept while it stays the same. */
+type RowKey = (string | boolean | undefined)[];
+type LogRow = { li: HTMLElement; key: RowKey | null };
+
+/** The same value: one reference, or lists with the same items (avatar URLs, row keys). */
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   return (
@@ -4135,6 +4255,7 @@ function avatarEl(
   seed: string,
   failed = 0,
   at?: string,
+  onFail?: (src: string) => void,
 ): HTMLElement {
   let el: HTMLElement;
   if (failed < srcs.length) {
@@ -4146,7 +4267,10 @@ function avatarEl(
     img.draggable = false;
     img.addEventListener(
       "error",
-      () => img.replaceWith(avatarEl(srcs, node, name, letter, seed, failed + 1, at)),
+      () => {
+        onFail?.(srcs[failed]!);
+        img.replaceWith(avatarEl(srcs, node, name, letter, seed, failed + 1, at, onFail));
+      },
       { once: true },
     );
     img.src = srcs[failed]!;
