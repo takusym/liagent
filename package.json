@@ -108,6 +108,9 @@
       "default": "./dist/hub.js"
     },
     "./liagent.js": "./dist/liagent.js",
+    "./liagent-box.js": "./dist/liagent-box.js",
+    "./liagent-mic.js": "./dist/liagent-mic.js",
+    "./liagent-voice.js": "./dist/liagent-voice.js",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -116,7 +119,8 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
-    "build": "tsdown && bun build src/browser.ts --outdir dist --entry-naming liagent.js --format esm --target browser --minify",
+    "build": "tsdown && bun build src/browser.ts --outdir dist --entry-naming liagent.js --format esm --target browser --minify && bun run build:parts",
+    "build:parts": "bun build src/liagent-box.ts --outdir dist --format esm --target browser --minify && bun build src/liagent-mic.ts --outdir dist --format esm --target browser --minify && bun build src/liagent-voice.ts --outdir dist --format esm --target browser --minify",
     "dev": "bun run scripts/dev.ts",
     "test": "bun test",
     "typecheck": "tsrs --noEmit",

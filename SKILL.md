@@ -436,7 +436,8 @@ bun add github:snolab/liagent#<release commit sha>   # then import "liagent"…
 | ---------------------------------------- | ----------------------------------------------------------- |
 | `…`                                      | the box, `connectHub`, the protocol (browser)               |
 | `…/hub`                                  | the hub Durable Object and `routeChat` (Cloudflare Workers) |
-| `…/liagent.js`                           | the standalone browser bundle, for `import()` from a URL    |
+| `…/liagent-box.js`                       | standalone box and `connectHub`, for `import()` from a URL  |
+| `…/liagent.js`                           | the same with the mic, voice and tree too (a larger file)   |
 
 Pin a release by its full commit sha (each `v*` tag and `release/v*` branch
 names one; v0.1.0 is `261b907f888b9d2c7c95a1fd53f90d874db27226`), not by a
@@ -503,7 +504,8 @@ WAV body (`content-type: audio/wav`, optional `?lang=`) and answers
 Point `stt-url` at an existing endpoint (a Workers AI or Whisper route), or
 set `mic.stt = (wav, info) => …` for another protocol. Silero VAD is opt-in:
 set `mic.vad = () => import("@ricky0123/vad-web")` with its asset paths, or
-set the `vad-src`/`ort-src` attributes. Otherwise an energy gate is used.
+set the `vad-src`/`ort-src` attributes (`vad-preload="idle"` downloads it
+before the first tap). Otherwise an energy gate is used.
 Lines dictated this way arrive with `source: "stt"` once the box passes it
 through, so you can tell them from typed lines. Details are in
 docs/embed.md, "Voice input".

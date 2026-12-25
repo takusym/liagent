@@ -25,6 +25,8 @@
 //   stt-url / sttUrl      the STT endpoint (POST, 16 kHz mono WAV body; JSON {text})
 //   lang / lang           a language hint, sent as ?lang= (none: detected)
 //   vad-src, ort-src      vad-web's and onnxruntime-web's dist URLs (Silero VAD by <script>)
+//   vad-preload           download Silero ahead of the first tap: "idle" (when the page is idle),
+//                         or "intent" (when the pointer or focus reaches the button); unset: on the tap
 //   storage-key           sessionStorage key of the reload flag (default "liagent:mic")
 //   aec                   "off": no echo cancellation at all (capture held while the agent
 //                         speaks and while the page plays, src/page-audio.ts); unset: the
@@ -79,11 +81,13 @@ import { AEC_EVENT, aecOn } from "./aec.ts";
 import { pageAudio } from "./page-audio.ts";
 import {
   type VadSource,
+  armPreload,
   audioCtx,
   canCapture,
   energyVad,
   existingCtx,
   micStream,
+  preloadVad,
   sileroVad,
   vadFromScripts,
 } from "./mic-audio.ts";
@@ -324,7 +328,7 @@ const SVG = "http://www.w3.org/2000/svg";
 
 /** The mic button. See the header for its attributes, properties and events. */
 export class MicElement extends Base {
-  static observedAttributes = ["stt-url", "lang", "vad-src", "ort-src", "aec"];
+  static observedAttributes = ["stt-url", "lang", "vad-src", "ort-src", "aec", "vad-preload"];
   /** The host's own STT call (else a POST to stt-url). */
   stt?: SttHandler;
   /**
@@ -349,6 +353,8 @@ export class MicElement extends Base {
   private off: (() => void)[] = [];
   /** Works out the page-audio hold again (src/page-audio.ts), while connected. */
   private holdForPage?: () => void;
+  /** Undoes armPreload (vad-preload), while connected. */
+  private disarm?: () => void;
   private last: { state?: MicState; status?: MicStatus; active?: boolean; error?: unknown } = {};
   private lastResume?: ResumeOutcome;
 
@@ -434,10 +440,28 @@ export class MicElement extends Base {
     return { ...MIC_STRINGS_EN, ...this.strings };
   }
 
-  private config(): MicConfig {
-    const url = this.sttUrl;
+  private vadSource(): VadSource | undefined {
     const vadSrc = this.getAttribute("vad-src");
     const ortSrc = this.getAttribute("ort-src");
+    return this.vad ?? (vadSrc && ortSrc ? vadFromScripts(vadSrc, ortSrc) : undefined);
+  }
+
+  /**
+   * Download Silero now, ahead of the first tap (vad-preload does it by itself). The microphone
+   * is not touched. False: no VAD source, or it did not all arrive; the tap then works as usual.
+   */
+  async preloadVad(): Promise<boolean> {
+    const src = this.vadSource();
+    return src ? preloadVad(src) : false;
+  }
+
+  private arm() {
+    this.disarm?.();
+    this.disarm = armPreload(this, this.getAttribute("vad-preload"), () => void this.preloadVad());
+  }
+
+  private config(): MicConfig {
+    const url = this.sttUrl;
     return {
       streamStt: this.streamStt,
       stt:
@@ -451,13 +475,17 @@ export class MicElement extends Base {
                 credentials: this.sttCredentials,
               })
           : undefined),
-      vad: this.vad ?? (vadSrc && ortSrc ? vadFromScripts(vadSrc, ortSrc) : undefined),
+      vad: this.vadSource(),
       aec: this.aec,
       onUtterance: (u) => this.fire("mic-utterance", u),
     };
   }
 
   attributeChangedCallback(name?: string) {
+    if (name === "vad-preload") {
+      if (this.disarm) this.arm(); // connected
+      return;
+    }
     this._session?.configure(this.config());
     if (name === "aec") {
       this.holdForPage?.();
@@ -494,6 +522,11 @@ export class MicElement extends Base {
     const holdForPage = () =>
       (s as { setPageHold?: (on: boolean) => void }).setPageHold?.(!this.aec && audio.playing());
     this.holdForPage = holdForPage;
+    this.arm();
+    this.off.push(() => {
+      this.disarm?.();
+      this.disarm = undefined;
+    });
     holdForPage();
     this.off.push(() => (this.holdForPage = undefined));
     this.off.push(audio.subscribe(holdForPage));
