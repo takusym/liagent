@@ -116,12 +116,12 @@ function setup(opts: ConstructorParameters<typeof ChatHub>[3] = { eval: true }) 
     return ws;
   };
   /** A controller reconnecting with a grant token (resolves once the hub has checked it). */
-  const resume = async (token: string, label = "") => {
+  const resume = async (token: string, label = "", query = "") => {
     const ws = new FakeSocket();
     sockets.push(ws);
     await hub.connectController(
       ws,
-      new URL(`https://example.com/api/chat/control?label=${encodeURIComponent(label)}`),
+      new URL(`https://example.com/api/chat/control?label=${encodeURIComponent(label)}${query}`),
       token,
     );
     return ws;
@@ -583,6 +583,24 @@ describe("ChatHub chat-only grants", () => {
     expect(again.last("said")).toBeTruthy();
     await s.msg(again, { type: "eval", code: "1" });
     expect(again.last("error")?.error).toContain("chat-only");
+  });
+
+  it("a resume with ?history=0 is sent, and reads, no history; the chat goes on as usual", async () => {
+    const s = setup();
+    const p = s.page();
+    const { token } = await chatPair(s, p);
+    await s.msg(p, { type: "chat", id: "m1", text: "hi" });
+    let lists = 0;
+    const list = s.storage.list;
+    s.storage.list = (o) => (lists++, list(o));
+    const quiet = await s.resume(token, "", "&history=0");
+    expect(quiet.last("approved")).toMatchObject({ scope: "chat", resumed: true });
+    expect(quiet.last("history")).toBeUndefined();
+    expect(lists).toBe(0);
+    await s.msg(quiet, { type: "say", text: "done" });
+    expect(quiet.last("said")).toBeTruthy();
+    // Older CLIs send no parameter, and still get it.
+    expect((await s.resume(token)).last("history")).toMatchObject({ messages: [{ id: "m1" }, {}] });
   });
 
   it("a wrong or expired token is refused with 4498", async () => {
@@ -2045,5 +2063,65 @@ describe("ChatHub: presence", () => {
     const p = open("/x");
     // The bad avatar is dropped; the hidden page is not listed.
     expect(pres(p).members).toEqual([{ id: self(p), kind: "user", label: "Ada" }]);
+  });
+
+  it("one event names each page once and reads each attachment a fixed number of times", async () => {
+    let named: Socket[] = [];
+    class Hub extends ChatHub {
+      protected override presenceUser(ws: Socket, page: { id: string }) {
+        named.push(ws);
+        return { label: page.id };
+      }
+    }
+    let reads = 0;
+    class Counted extends FakeSocket {
+      override deserializeAttachment() {
+        reads++;
+        return super.deserializeAttachment();
+      }
+    }
+    const sockets: FakeSocket[] = [];
+    const hub = new Hub(
+      { acceptWebSocket: () => {}, getWebSockets: () => sockets, storage: fakeStorage() },
+      undefined,
+      () => 1,
+      {},
+    );
+    const friend = { userId: "f1", email: "f1@x.com", owner: false };
+    const open = async (node: string, who?: typeof friend) => {
+      const ws = new Counted();
+      sockets.push(ws);
+      await hub.connectPage(ws, new URL(`https://example.com/api/chat?node=${node}`), who);
+      return ws;
+    };
+    // Two nodes and two threads: each sees its own group only.
+    const words = [await open("/words"), await open("/words"), await open("/words")];
+    const maps = [await open("/maps"), await open("/maps")];
+    const theirs = await open("/words", friend);
+    named = [];
+    reads = 0;
+    await hub.webSocketMessage(
+      words[0]!,
+      JSON.stringify({ type: "page", node: "/maps", label: "/maps" }),
+    );
+    expect(named).toHaveLength(sockets.length);
+    expect(new Set(named).size).toBe(sockets.length);
+    // The agents to tell, the page and controller lists for sending, the same for the sweep,
+    // and the sender's own.
+    expect(reads).toBeLessThanOrEqual(5 * sockets.length + 1);
+    expect(
+      pres(words[0]!)
+        .members.map((m) => m.id)
+        .sort(),
+    ).toEqual([words[0]!, ...maps].map(self).sort());
+    for (const w of words.slice(1))
+      expect(w.last("presence-delta")).toMatchObject({ node: "/words", leave: [self(words[0]!)] });
+    for (const m of maps)
+      expect(m.last("presence-delta")).toMatchObject({
+        node: "/maps",
+        join: [{ id: self(words[0]!) }],
+      });
+    expect(pres(theirs).members.map((m) => m.id)).toEqual([self(theirs)]);
+    expect(theirs.last("presence-delta")).toBeUndefined();
   });
 });

@@ -59,6 +59,16 @@
 
 ### Changed
 
+- **The CLI skips history it does not read.** Every `liagent` command but
+  `edit --last` resumes its grant with `?history=0`, and the hub then neither
+  reads nor sends the last 200 lines. Older hubs ignore it and older CLIs
+  still get the history. `liagent eval` and `liagent pair` no longer stay up
+  5 s after they are done.
+- **Cheaper hub events.** The progress hub keeps its log's keys in memory
+  instead of listing the whole log on every report. The chat hub works out
+  presence once per thread and node, so `presenceUser` is called once per
+  page and event.
+
 - **No text on the mic.** The "REC" under the icon while capturing is gone:
   the ring shows the state, and while capturing it pulses (opacity and a
   slight scale about its own centre, so it stays concentric). Under

@@ -4,7 +4,8 @@
 // and the CLI can all take it as is.
 //
 // Wire (JSON text frames). An agent knocks on <hub>/control?scope=chat|eval
-// (&label=…, &for=<friend email>); a grant token resumes with x-liagent-token.
+// (&label=…, &for=<friend email>); a grant token resumes with x-liagent-token
+// (&history=0: without the hub's history frame).
 //   page → hub        {type:"chat", id, text, to?, source?, context?, attachments?}
 //                                                    (to: a state-tree node path;
 //                                                     source "stt": from the mic, unchanged;
