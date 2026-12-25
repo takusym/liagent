@@ -60,6 +60,8 @@ export type UiStrings = {
   echoOff: string;
   /** The empty log's hint ({s}: seconds). */
   hintType: string;
+  /** The log's hint when a channel filter hides every line ({c}: the channel). */
+  hintFiltered: string;
   /** The input's placeholder while the mark is held. */
   dragHint: string;
   /** Placeholder when a node is aimed at. */
@@ -82,6 +84,8 @@ export type UiStrings = {
   nodesLabel: string;
   /** The × on the aimed node. */
   toMainThread: string;
+  /** The presence strip's aria-label prefix and the list's heading. */
+  presenceHere: string;
   /** Status. */
   statusUnavailable: string;
   /** Status. */
@@ -212,6 +216,7 @@ export const UI_EN: UiStrings = {
   echoOn: "Echo cancellation on",
   echoOff: "Echo cancellation off",
   hintType: "Type here; it is sent {s} s after you stop.",
+  hintFiltered: "No lines in {c} yet. A channel filter is on.",
   dragHint: "drag: move · tap: minimize · double-tap: menu",
   messageNode: "Message {node}…",
   messageAgent: "Message the agent…",
@@ -224,6 +229,7 @@ export const UI_EN: UiStrings = {
   asksLabel: "Agent connections",
   nodesLabel: "Nodes to address",
   toMainThread: "Send to the main thread instead",
+  presenceHere: "Also here",
   statusUnavailable: "chat unavailable",
   statusNotConnected: "not connected — your draft is kept",
   statusReconnecting: "reconnecting…",
@@ -306,6 +312,7 @@ export const UI_ZH: UiStrings = {
   echoOn: "回声消除：开",
   echoOff: "回声消除：关",
   hintType: "在这里输入，停止输入 {s} 秒后自动发送。",
+  hintFiltered: "{c} 频道还没有消息。已开启频道筛选。",
   dragHint: "拖动：移动 · 轻点：最小化 · 双击：菜单",
   messageNode: "发给 {node}…",
   messageAgent: "给 agent 发消息…",
@@ -317,6 +324,7 @@ export const UI_ZH: UiStrings = {
   asksLabel: "agent 连接",
   nodesLabel: "可发送的节点",
   toMainThread: "改发到主线程",
+  presenceHere: "也在这里",
   statusUnavailable: "聊天不可用",
   statusNotConnected: "未连接，草稿已保留",
   statusReconnecting: "重新连接中…",
@@ -421,6 +429,7 @@ export const UI_JA: UiStrings = {
   echoOn: "エコーキャンセル：オン",
   echoOff: "エコーキャンセル：オフ",
   hintType: "ここに入力すると、入力をやめて {s} 秒後に送信されます。",
+  hintFiltered: "{c} チャンネルにはまだ行がありません。チャンネルの絞り込みがオンです。",
   dragHint: "ドラッグ：移動 · タップ：最小化 · ダブルタップ：メニュー",
   messageNode: "{node} にメッセージ…",
   messageAgent: "エージェントにメッセージ…",
@@ -433,6 +442,7 @@ export const UI_JA: UiStrings = {
   asksLabel: "エージェントの接続",
   nodesLabel: "宛先のノード",
   toMainThread: "代わりにメインスレッドへ送る",
+  presenceHere: "ここにいる人",
   statusUnavailable: "チャットを使えません",
   statusNotConnected: "未接続 — 下書きは残っています",
   statusReconnecting: "再接続中…",

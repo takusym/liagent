@@ -110,6 +110,34 @@
 //     { text, to, source, context, attachments, extra }. Listeners add fields
 //     to detail.extra (they go out as the line's `ctx`); preventDefault()
 //     keeps the draft unsent. See src/before-send.ts.
+//   - ctx chip (part="ctx", panel part="ctx-detail"): a line's `ctx` (and a
+//     legacy "[ctx] {json}" line anywhere in the text, removed from it; one
+//     chip per line) shows as a small button at the line's start, not raw text; click or Enter/Space
+//     toggles a panel with the detail (aria-expanded). box.ctxRenderer =
+//     (ctx, line) => ({ icon?, title, detail? } | null) shapes it; null = the
+//     default (title from record.company / record.row, else title/table/row/
+//     page/selection; key: value detail).
+//     Text only: no HTML from ctx or the hook; icon is a short string. See src/ctx-chip.ts.
+
+//   - Presence (part="presence"): who else is on the box's node, from the
+//     hub's {type:"presence"} snapshot and {type:"presence-delta"} frames
+//     (box.presence(frame); connectHub feeds it and tells the hub the node
+//     via onTarget). A strip centred just above the input row: at most 3
+//     stacked 18px avatars (an agent without a picture gets its lane's
+//     letters), then "+N" only past 3. Hover or focus previews up to 8 with
+//     names and [lane@host]; a click (Enter/Space) opens the whole list as a
+//     menu (Esc or an outside tap closes it). The page itself is left out
+//     (box.self); hidden when no one else is here; reset on a node change.
+//     Text via textContent only; avatar URLs must be https: or data:image.
+//   - Channels: box.channelOf = (m) => ({ label, color } | null) puts a
+//     【label】 tag before each history line (text only; the colour, a CSS
+//     colour, goes on the tag text with a faint same-colour background, set
+//     as a style property). The host decides the channel (e.g. from m.to /
+//     m.taskPath, root "/" = 世界); null = no tag; `world: true` marks the
+//     world channel. box.channelFilter = label shows that channel's lines
+//     plus the world's, like an old MMO chat (null = all). Which node a line
+//     is sent to stays the host's (the selected channel decides `to`). Setting either re-renders;
+//     neither set = no tags, every line.
 //   - Geometry: the bar's corner radius is derived, never set:
 //     R = border + padding + control / 2 (--liagent-bar-border, 1px;
 //     --liagent-bar-pad, 2px; --liagent-control, 2.125rem). A round control
@@ -178,8 +206,22 @@ import {
 } from "./protocol.ts";
 import { type Chat, type ChatState, createChat } from "./core.ts";
 import { pageHint, when } from "./format.ts";
+import { cleanAvatarUrl, type PresenceDelta, type PresenceFrame } from "./protocol.ts";
+import {
+  type PresenceMember,
+  type PresenceState,
+  applyPresence,
+  badgeText,
+  emptyPresence,
+  laneTag,
+  memberLabel,
+  presenceAria,
+  presenceView,
+} from "./presence.ts";
 import { beforeSendEvent } from "./before-send.ts";
 export type { BeforeSendDetail } from "./before-send.ts";
+export type { CtxRenderer, CtxView } from "./ctx-chip.ts";
+export { defaultCtxView, parseLegacyCtx } from "./ctx-chip.ts";
 import {
   type ActionHost,
   type ChatAction,
@@ -213,6 +255,14 @@ import {
 import { TREE_STRINGS_EN, type TreeSource, type TreeStrings, watchTree } from "./tree.ts";
 import { type TreeNode, frontier } from "./state-tree.ts";
 import { type AvatarSrc, type Sender, avatarColors, initialOf, lineAvatar } from "./avatar.ts";
+import {
+  type CtxRenderer,
+  ctxChipEls,
+  ctxViewFor,
+  legacyCtxView,
+  parseLegacyCtx,
+} from "./ctx-chip.ts";
+import { type ChannelOf, channelFor, channelTagEl, filterByChannel } from "./channel-tag.ts";
 import { TREE_CHIPS_CSS, navIndexOf, renderTreeChips } from "./tree-chips.ts";
 import {
   type TreeNavEvent,
@@ -429,6 +479,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   max-height: var(--liagent-log-max, 4.4rem); min-height: 3rem; overflow-y: auto; padding: 6px 8px;
   scrollbar-width: none; transition: max-height .15s ease-out;
 }
+/* While the box is in use the history takes the wheel (its gaps too); at rest
+   only the lines do, so the empty space stays click-through. */
+.box:focus-within .column, .box.on .column, .box.typing .column { pointer-events: auto; }
+.box:focus-within .log li, .box.on .log li, .box.typing .log li { pointer-events: auto; }
 .column::-webkit-scrollbar { display: none; }
 .column.wide { max-height: var(--liagent-log-max-wide, 30vh); }
 .column.fade { -webkit-mask-image: linear-gradient(to bottom, transparent, black .9rem); mask-image: linear-gradient(to bottom, transparent, black .9rem); }
@@ -443,6 +497,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .blink { animation: blink 1.6s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: .35; } }
 .log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+/* collapsed-count: older lines hide at rest; in use (focus, a mic, an open panel) they show. */
+:host(:not(:focus-within)) .box:not(.on):not(.typing) .log li.older { display: none; }
 .log li { display: flex; align-items: flex-start; gap: 6px; }
 .text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-top: 1px; }
 .text a { pointer-events: auto; color: inherit; text-decoration: underline; }
@@ -451,6 +507,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .polished[aria-pressed="true"] { opacity: .9; }
 .raw { opacity: .65; }
 .log li.node { border-inline-start: 2px solid var(--node); padding-inline-start: 4px; }
+.log .channel, .float .channel { color: var(--channel, currentColor); background: color-mix(in srgb, var(--channel, currentColor) 14%, transparent); border-radius: 3px; font-weight: 600; margin-inline-end: 2px; }
 .log .sub { display: block; font-size: 10px; line-height: 1.2; opacity: .65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Fixed size whatever loads, so a late picture shifts nothing. */
 .av {
@@ -578,6 +635,11 @@ textarea::placeholder { color: color-mix(in oklch, currentColor 45%, transparent
 .box.typing .attached { border-radius: 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .attached .what { flex: 1; min-width: 0; }
 .attached .x { all: unset; cursor: pointer; flex: none; padding: 0 6px; color: var(--muted); font-size: 13px; line-height: 1.35; }
+.ctx { all: unset; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; min-width: 1.4em; height: 1.4em; margin-inline-end: 4px; border-radius: 999px; font-size: 11px; line-height: 1; vertical-align: middle; background: color-mix(in oklch, var(--accent) 14%, transparent); }
+.ctx:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ctx[aria-expanded="true"] { background: color-mix(in oklch, var(--accent) 28%, transparent); }
+.ctx-detail { pointer-events: auto; margin: 2px 0; padding: 2px 6px; border-inline-start: 2px solid color-mix(in oklch, var(--accent) 75%, transparent); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 10rem; overflow-y: auto; }
+.ctx-detail .ctx-title { font-weight: 600; }
 .quote, .attached .q {
   all: unset; display: block; min-width: 0; max-width: 100%; cursor: pointer; pointer-events: auto;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
@@ -651,6 +713,21 @@ textarea::placeholder { color: color-mix(in oklch, currentColor 45%, transparent
 @keyframes drain { to { transform: scaleX(0); } }
 .aim { position: absolute; inset-inline-start: 84px; bottom: 100%; margin-bottom: 4px; max-width: calc(100% - 6rem); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; pointer-events: none; }
 .aim > * { pointer-events: auto; }
+.presence { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 4px; z-index: 2; display: flex; flex-direction: column-reverse; align-items: center; pointer-events: auto; }
+.presence[hidden] { display: none; }
+.presence .pstack { display: inline-flex; align-items: center; padding: 2px 4px; border-radius: 12px; background: var(--glass); border: 1px solid var(--line); cursor: pointer; }
+.presence .pstack > .pav + .pav { margin-inline-start: -6px; }
+.presence .pstack:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.pav { width: 18px; height: 18px; flex: none; border-radius: 50%; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 600; line-height: 1; background: var(--pav-bg, #888); color: var(--pav-fg, #fff); box-shadow: 0 0 0 1.5px var(--glass, #fff); }
+.pav.agent { border-radius: 5px; }
+.pav img { width: 100%; height: 100%; object-fit: cover; }
+.pmore { margin-inline-start: 4px; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .8; }
+.ppeek { list-style: none; margin: 0 0 4px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); text-shadow: none; display: flex; flex-direction: column; gap: 3px; max-width: 16rem; }
+.ppeek[hidden] { display: none; }
+.prow { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; }
+.prow .pname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .ptag { opacity: .65; white-space: nowrap; }
+.menu.plist { left: 50%; transform: translateX(-50%); margin-bottom: 30px; max-height: 40vh; }
 .target { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border: 1px solid var(--node, var(--line)); border-radius: 999px; padding: 0 6px; font-size: 10px; line-height: 16px; background: var(--glass); }
 .target.preview { opacity: .7; }
 .target button { all: unset; cursor: pointer; line-height: 1; }
@@ -719,7 +796,7 @@ ${TREE_CHIPS_CSS}
 [hidden] { display: none !important; }
 `;
 
-type Panel = "none" | "menu" | "tree" | "plus" | "files";
+type Panel = "none" | "menu" | "tree" | "plus" | "files" | "presence";
 /** Where the slotted mic goes (attribute mic-placement). */
 export type MicPlacement = "trailing" | "leading" | "inside" | "hidden";
 /** Where the tree button goes (attribute tree-placement). */
@@ -732,6 +809,44 @@ function iconNode(icon: string | Node | undefined, fallback: string): Node {
   return document.createTextNode(icon || fallback);
 }
 const keepFocus = (e: Event) => e.preventDefault();
+/** True when `el` can still scroll by `dy` (so the wheel is its own). */
+export function wheelScrolls(
+  el: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  dy: number,
+): boolean {
+  if (dy < 0) return el.scrollTop > 0;
+  if (dy > 0) return el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+  return false;
+}
+/**
+ * The wheel over the bar, outside the input: the pixels the history takes, or
+ * 0 to leave the event alone. The input's own listener already handles a wheel
+ * that starts in it (and hands the rest to the log), and a pinch (ctrlKey) or
+ * a mostly horizontal wheel is never the history's.
+ */
+export function barWheel(
+  e: {
+    deltaX: number;
+    deltaY: number;
+    deltaMode: number;
+    ctrlKey: boolean;
+    defaultPrevented: boolean;
+  },
+  inInput: boolean,
+  column: { scrollTop: number; scrollHeight: number; clientHeight: number },
+): number {
+  if (e.defaultPrevented || inInput || e.ctrlKey) return 0;
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
+  const px = wheelPixels(e.deltaY, e.deltaMode, column.clientHeight);
+  return wheelScrolls(column, px) ? px : 0;
+}
+/**
+ * collapsed-count: how many of `total` lines (the ones the log shows) are
+ * older than the last `keep`, so hidden while the box is not in use.
+ */
+export function olderLines(total: number, keep: number): number {
+  return keep > 0 ? Math.max(0, total - keep) : 0;
+}
 /** The shadow root's parts, by id. */
 type Els = Record<
   | "box"
@@ -741,6 +856,8 @@ type Els = Record<
   | "asks"
   | "rowbox"
   | "aim"
+  | "presence"
+  | "plist"
   | "bar"
   | "mark"
   | "dot"
@@ -781,7 +898,15 @@ type FloatLife = ReturnType<typeof createFloatLife>;
 /** The chat box element. Plain properties in, callbacks out; see the file header. */
 export class ChatBox extends Base {
   static get observedAttributes() {
-    return ["mic-active", "hold", "mic-placement", "tree-placement", "all-pages", "no-echo-toggle"];
+    return [
+      "mic-active",
+      "hold",
+      "mic-placement",
+      "tree-placement",
+      "all-pages",
+      "no-echo-toggle",
+      "collapsed-count",
+    ];
   }
   /**
    * Called with each draft that goes out, and the state-tree node it is
@@ -808,6 +933,8 @@ export class ChatBox extends Base {
   onEnd?: (s: PairInfo) => void;
   /** End was pressed (and, for this page, confirmed) on one of the user's pages in the menu. */
   onEndPage?: (id: string) => void;
+  /** The box aims at another node (setTarget, "@/…", ×): connectHub tells the hub, for presence. */
+  onTarget?: (node: string) => void;
   /**
    * The host's avatar for a line that is not the agent's: its pictures are
    * tried first, its name and id fill in. Return nothing to use the line's
@@ -833,6 +960,8 @@ export class ChatBox extends Base {
   /** The chat state last drawn. */
   private seen?: ChatState;
   private _messages: ChatMessage[] = [];
+  private _channelOf: ChannelOf<ChatMessage> | null = null;
+  private _channelFilter: string | null = null;
   private _live = false;
   private _listeners = 0;
   private _sessions: PairInfo[] = [];
@@ -862,6 +991,8 @@ export class ChatBox extends Base {
   private _nodes: string[] = [];
   /** The node the next line goes to ("/" = the main thread, no chip). */
   private _target = ROOT_NODE;
+  private _presence: PresenceState = emptyPresence(ROOT_NODE);
+  private _presenceHover = false;
   /** Polished lines shown as first heard (their mark tapped). */
   private rawIds = new Set<string>();
   /** The host's actions (+ menu items and bar buttons). */
@@ -872,6 +1003,9 @@ export class ChatBox extends Base {
   private attachedBy = new Set<string>();
   /** Quotes shown whole (tapped), by message id ("" = the chip's). */
   private wholeQuotes = new Set<string>();
+  /** Lines whose ctx chip is expanded. */
+  private openCtx = new Set<string>();
+  private _ctxRenderer: CtxRenderer<ChatMessage> | null = null;
   private noticeTimer?: ReturnType<typeof setTimeout>;
   /** The host's file handling (src/files.ts); absent: no files. */
   private _files?: ChatFiles;
@@ -1009,6 +1143,7 @@ export class ChatBox extends Base {
     if (changed("pending") || changed("pages") || changed("self") || changed("friend"))
       this.renderAsks();
     if (changed("sessions") || changed("pages") || changed("self")) this.renderMenu();
+    if (changed("self")) this.renderPresence();
     if (changed("busy")) this.renderBusy();
     if (changed("notice") || changed("warning")) this.renderInput();
   }
@@ -1055,9 +1190,34 @@ export class ChatBox extends Base {
   }
   /** Address the next lines to a state-tree node ("/" = back to the main thread). */
   setTarget(path: string) {
+    const was = this._target;
     this._target = nodePath(path) ?? ROOT_NODE;
+    if (this._target !== was) {
+      // Another node: its presence comes fresh from the hub.
+      this._presence = emptyPresence(this._target);
+      if (this.panel === "presence") this.setPanel("none");
+      this.renderPresence();
+      this.onTarget?.(this._target);
+    }
     this.renderAim();
     this.renderPlaceholder();
+  }
+  /**
+   * The hub's presence frame for this box's node (a snapshot replaces the
+   * list, a delta merges; another node's is ignored); null clears it.
+   * Frames should come through parsePresence (connectHub does that).
+   */
+  presence(frame: PresenceFrame | PresenceDelta | null) {
+    this._presence = frame ? applyPresence(this._presence, frame) : emptyPresence(this._target);
+    this.renderPresence();
+  }
+  /** Who else is on the node now (this page left out). */
+  get present(): PresenceMember[] {
+    return presenceView(this._presence.members, this._self).all;
+  }
+  /** Whether the strip shows its hover/focus preview. */
+  get presenceExpanded(): boolean {
+    return this._presenceHover;
   }
   /** Agents listening now (shown in the status). */
   set listeners(v: number) {
@@ -1172,6 +1332,20 @@ export class ChatBox extends Base {
   set micPlacement(v: MicPlacement) {
     this.setAttribute("mic-placement", v);
   }
+  /**
+   * While the box is not in use, show only the last N lines; focus inside it,
+   * a mic on (micActive) or an open panel shows the full log. 0 / unset =
+   * always the full log.
+   * Attribute: collapsed-count.
+   */
+  get collapsedCount(): number {
+    const n = Number(this.getAttribute?.("collapsed-count"));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+  set collapsedCount(v: number) {
+    if (v > 0) this.setAttribute("collapsed-count", String(Math.floor(v)));
+    else this.removeAttribute("collapsed-count");
+  }
   /** Where the tree button goes. Attribute: tree-placement. */
   get treePlacement(): TreePlacement {
     const v = this.getAttribute?.("tree-placement") as TreePlacement | null;
@@ -1241,6 +1415,40 @@ export class ChatBox extends Base {
     this._user = { ...this._user, [k]: v };
     this.renderLog();
   }
+  /**
+   * The host's view of a line's ctx: `(ctx, line) => ({ icon?, title, detail? } | null)`.
+   * null (or unset) uses the default (title from title/table/row/page/selection,
+   * detail as key: value lines). Text only. Setting it re-renders.
+   */
+  set ctxRenderer(v: CtxRenderer<ChatMessage> | null | undefined) {
+    this._ctxRenderer = typeof v === "function" ? v : null;
+    this.renderLog();
+  }
+  get ctxRenderer(): CtxRenderer<ChatMessage> | null {
+    return this._ctxRenderer;
+  }
+  /**
+   * The host's channel for each history line (e.g. 世界 / 分支 / 報告 from
+   * m.to or m.taskPath): `{ label, color }` puts a 【label】 tag in that
+   * colour before the line, null puts none. Unset: no tags.
+   */
+  set channelOf(v: ChannelOf<ChatMessage> | null | undefined) {
+    this._channelOf = typeof v === "function" ? v : null;
+    this.renderLog();
+    this.refilterFloats();
+  }
+  get channelOf(): ChannelOf<ChatMessage> | null {
+    return this._channelOf;
+  }
+  /** Show the lines whose channelOf(m)?.label equals this, plus world lines ({ world: true }); null shows all. */
+  set channelFilter(v: string | null | undefined) {
+    this._channelFilter = typeof v === "string" ? v : null;
+    this.renderLog();
+    this.refilterFloats();
+  }
+  get channelFilter(): string | null {
+    return this._channelFilter;
+  }
   set placeholder(v: string) {
     this._placeholder = v;
     this.renderPlaceholder();
@@ -1257,9 +1465,9 @@ export class ChatBox extends Base {
    * line goes out with source "stt" (anything typed into it makes it the
    * user's own). It is never sent by itself while a mic is on.
    */
-  setDraft(text: string, opts?: { source?: "stt" }) {
+  setDraft(text: string, opts?: { source?: "stt" | "stream" }) {
     const next = String(text ?? "").slice(0, MAX_CHAT);
-    this.pure = opts?.source === "stt" ? dictatedDraft(this._draft, this.pure, next) : null;
+    this.pure = opts?.source ? dictatedDraft(this._draft, this.pure, next) : null;
     this._draft = next;
     this.settledLen = next.length; // not a typed burst
     this.offline = false;
@@ -1330,6 +1538,7 @@ export class ChatBox extends Base {
     else if (name === "hold") this.applyHold(this.hasAttribute("hold"));
     else if (name === "all-pages") this.applyAllPages(this.hasAttribute("all-pages"));
     else if (name === "no-echo-toggle") this.renderMenu();
+    else if (name === "collapsed-count") this.renderLog();
     else this.renderActions();
   }
   private applyAllPages(v: boolean) {
@@ -1830,9 +2039,11 @@ export class ChatBox extends Base {
 
   /** A tap anywhere outside the menu and the mark closes the menu. */
   private outside = (e: Event) => {
-    if (this.panel !== "menu" && this.panel !== "plus" && this.panel !== "files") return;
+    if (this.panel === "none" || this.panel === "tree") return;
     const path = e.composedPath();
-    if (this.panel === "files") {
+    if (this.panel === "presence") {
+      if (path.includes(this.els.plist!) || path.includes(this.els.presence!)) return;
+    } else if (this.panel === "files") {
       if (path.includes(this.els.fpanel!) || path.includes(this.els.plus!)) return;
     } else if (this.panel === "plus") {
       if (path.includes(this.els.amenu!) || path.includes(this.els.plus!)) return;
@@ -1887,6 +2098,8 @@ export class ChatBox extends Base {
   <div class="filerow" id="filerow" hidden></div>
   <div class="rowbox" id="rowbox">
     <div class="aim" id="aim" hidden></div>
+    <div class="presence" id="presence" part="presence" hidden></div>
+    <div class="menu plist" id="plist" role="menu" hidden></div>
     <div class="bar" id="bar" part="bar">
       <button type="button" class="tap mark" id="mark" title="${this.ui.markHint}">${ICONS.mark}<span class="dot" id="dot"></span></button>
       <div class="cell" id="lead"></div>
@@ -1957,11 +2170,26 @@ export class ChatBox extends Base {
       this.onColumnScroll();
       if (Date.now() - this.userScrollAt < USER_SCROLL_MS) this.scrolledByUser();
     });
-    // A link in a line: no focus on press, so the box does not re-lay out
-    // (focus changes its layout) between press and click.
+    // A link in a line: no focus on press, so the log does not re-lay out
+    // (collapsed-count shows more lines on focus) between press and click.
     column.addEventListener("mousedown", (e) => {
       if ((e.target as Element | null)?.closest?.("a[href]")) e.preventDefault();
     });
+    // The wheel over the bar scrolls the history first (the input has its
+    // own listener, swipeScrollsLog); at the history's end it goes on to the
+    // page.
+    bar.addEventListener(
+      "wheel",
+      (e) => {
+        const ta = this.els.input;
+        const px = barWheel(e, !!ta && e.composedPath().includes(ta), column);
+        if (!px) return;
+        e.preventDefault();
+        column.scrollTop += px;
+        userScroll();
+      },
+      { passive: false },
+    );
     const userScroll = () => {
       this.userScrollAt = Date.now();
       this.ownPin = false;
@@ -2061,9 +2289,17 @@ export class ChatBox extends Base {
       this.renderAim();
     });
     ta.addEventListener("scroll", () => (this.els.mirror!.scrollTop = ta.scrollTop));
+    // collapsed-count: the log grows or shrinks as focus enters or leaves; stay at its end
+    const refit = () => {
+      if (this.collapsedCount && this.atEnd) requestAnimationFrame(() => this.toEnd());
+    };
+    this.root!.addEventListener("focusin", refit);
+    this.root!.addEventListener("focusout", refit);
     ta.addEventListener("focus", () => {
       this.typing = true;
       this.renderLayout();
+      // Focusing the input lands the history on the newest line.
+      requestAnimationFrame(() => this.toEnd());
     });
     ta.addEventListener("blur", () => {
       this.typing = false;
@@ -2610,6 +2846,124 @@ export class ChatBox extends Base {
     aim.hidden = !this.open || !aim.childElementCount;
   }
 
+  /** One small avatar: the picture (checked again), or an initial / lane badge on its colour. */
+  private presenceAvatar(m: PresenceMember): HTMLElement {
+    const el = document.createElement("span");
+    el.className = `pav ${m.kind}`;
+    const badge = () => {
+      const c = avatarColors(`${m.kind}:${m.lane || m.id}`);
+      el.replaceChildren();
+      el.textContent = badgeText(m);
+      el.style.setProperty("--pav-bg", c.bg);
+      el.style.setProperty("--pav-fg", c.fg);
+    };
+    const src = cleanAvatarUrl(m.avatar);
+    if (src) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.decoding = "async";
+      img.addEventListener("error", badge, { once: true });
+      img.src = src;
+      el.append(img);
+    } else badge();
+    return el;
+  }
+  /** A list row: avatar, label, and [lane@host] for an agent. */
+  private presenceRow(m: PresenceMember, item: boolean): HTMLElement {
+    const row = document.createElement(item ? "div" : "li");
+    if (item) {
+      row.setAttribute("role", "menuitem");
+      row.tabIndex = 0;
+    }
+    row.className = "prow";
+    const name = document.createElement("span");
+    name.className = "pname";
+    const tag = laneTag(m);
+    name.textContent = tag && (m.label === tag.slice(1, -1) || m.label === m.lane) ? "" : m.label;
+    row.append(this.presenceAvatar(m), name);
+    if (tag) {
+      const t = document.createElement("span");
+      t.className = "ptag";
+      t.textContent = tag;
+      row.append(t);
+    }
+    return row;
+  }
+  /**
+   * The presence strip (part="presence"), centred above the input row:
+   * up to 3 stacked avatars, "+N" past 3, a preview of up to 8 on hover or
+   * focus, and on click the whole list as a menu. Hidden when no one else is here.
+   */
+  private renderPresence() {
+    const strip = this.els.presence;
+    const list = this.els.plist;
+    if (!strip || !list) return;
+    const v = presenceView(this._presence.members, this._self);
+    strip.hidden = v.hidden;
+    list.hidden = v.hidden || this.panel !== "presence";
+    if (v.hidden) {
+      this._presenceHover = false;
+      strip.replaceChildren();
+      list.replaceChildren();
+      if (this.panel === "presence") this.panel = "none";
+      return;
+    }
+    let btn = strip.querySelector<HTMLButtonElement>("button.pstack");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pstack";
+      btn.setAttribute("aria-haspopup", "menu");
+      const set = (on: boolean) => {
+        if (this._presenceHover === on) return;
+        this._presenceHover = on;
+        this.renderPresence();
+      };
+      strip.addEventListener("pointerenter", () => set(true));
+      strip.addEventListener("pointerleave", () => set(false));
+      strip.addEventListener("focusin", () => set(true));
+      strip.addEventListener("focusout", (e) => {
+        if (!strip.contains((e as FocusEvent).relatedTarget as Node | null)) set(false);
+      });
+      btn.addEventListener("click", () =>
+        this.setPanel(this.panel === "presence" ? "none" : "presence"),
+      );
+      strip.append(btn);
+    }
+    const peek = (() => {
+      let p = strip.querySelector<HTMLElement>("ul.ppeek");
+      if (!p) {
+        p = document.createElement("ul");
+        p.className = "ppeek";
+        p.setAttribute("aria-hidden", "true");
+        strip.append(p);
+      }
+      return p;
+    })();
+    btn.setAttribute("aria-label", presenceAria(v.all, this.ui.presenceHere));
+    btn.title = v.all.map(memberLabel).join("\n");
+    btn.setAttribute("aria-expanded", String(this.panel === "presence"));
+    btn.replaceChildren(...v.stack.map((m) => this.presenceAvatar(m)));
+    if (v.more) {
+      const more = document.createElement("span");
+      more.className = "pmore";
+      more.textContent = `+${v.more}`;
+      btn.append(more);
+    }
+    const showPeek = this._presenceHover && this.panel !== "presence";
+    peek.hidden = !showPeek;
+    peek.replaceChildren(...(showPeek ? v.preview.map((m) => this.presenceRow(m, false)) : []));
+    strip.classList.toggle("expanded", showPeek);
+    if (!list.hidden) {
+      const head = document.createElement("span");
+      head.className = "head";
+      head.textContent = `${this.ui.presenceHere} · ${v.all.length}`;
+      list.setAttribute("aria-label", this.ui.presenceHere);
+      list.replaceChildren(head, ...v.all.map((m) => this.presenceRow(m, true)));
+    } else list.replaceChildren();
+  }
+
   // ---- open, minimized, panels ------------------------------------------------
 
   private setOpen(v: boolean) {
@@ -2630,6 +2984,7 @@ export class ChatBox extends Base {
     this.renderMenu();
     this.renderActions();
     this.renderFileList();
+    this.renderPresence();
     if (opening && this.open) this.els.column!.scrollTop = 0;
     requestAnimationFrame?.(() => this.fit());
   }
@@ -2658,6 +3013,7 @@ export class ChatBox extends Base {
     this.renderLog();
     this.renderInput();
     this.renderAim();
+    this.renderPresence();
     this.renderPlaceholder();
     this.renderPartial();
     this.renderTree();
@@ -2678,8 +3034,12 @@ export class ChatBox extends Base {
     // Reflected on the host so the page can style around it: [open] or [min].
     this.toggleAttribute("open", this.open);
     this.toggleAttribute("min", !this.open);
+    const wasOn = box.classList.contains("on");
     box.classList.toggle("on", this._micActive || this.panel !== "none");
     box.classList.toggle("typing", this.typing && this.open);
+    // collapsed-count: older lines show or hide with "on"; stay at the log's end.
+    if (wasOn !== box.classList.contains("on") && this.collapsedCount && this.atEnd)
+      requestAnimationFrame(() => this.toEnd());
     this.renderAttached();
     this.renderFiles();
     column.hidden = !this.open;
@@ -2889,7 +3249,27 @@ export class ChatBox extends Base {
     // Only the user's own lines carry stored files (the hub drops them elsewhere).
     const files =
       m.attachments?.length && m.from !== "agent" ? [this.sentFiles(m.attachments)] : [];
-    return [...ctx, ...files, ...this.lineText(m, onToggle)];
+    // The line's ctx, then each legacy "[ctx] …" line (taken out of the text), as chips at the line's start.
+    const legacy = parseLegacyCtx(m.text);
+    const views = [
+      ...(m.ctx ? [ctxViewFor(this._ctxRenderer, m.ctx, m)] : []),
+      ...(legacy?.ctxs ?? []).map((c) =>
+        "ctx" in c ? ctxViewFor(this._ctxRenderer, c.ctx, m) : legacyCtxView(c.raw),
+      ),
+    ];
+    const chips: Node[] = [];
+    const panels: Node[] = [];
+    views.forEach((view, i) => {
+      const key = `${m.id}#${i}`;
+      const [chip, panel] = ctxChipEls(document, view, this.openCtx.has(key), key, () => {
+        if (!this.openCtx.delete(key)) this.openCtx.add(key);
+        onToggle();
+      });
+      if (chip) chips.push(chip);
+      if (panel) panels.push(panel);
+    });
+    const shown = legacy ? { ...m, text: legacy.text } : m;
+    return [...ctx, ...files, ...chips, ...this.lineText(shown, onToggle), ...panels];
   }
   /** What a line carried (a quote, its files) above its text; text only, never HTML. */
   private contextNodes(c: ChatContext, key: string, onToggle: () => void): Node[] {
@@ -2953,20 +3333,39 @@ export class ChatBox extends Base {
     return [body, mark];
   }
 
+  /** The history lines the channel filter lets through (all of them without one). */
+  private shownLines(): ChatMessage[] {
+    return filterByChannel(this._messages, this._channelOf, this._channelFilter);
+  }
+  /** False for a line the channel filter hides. */
+  private shownByChannel(m: ChatMessage): boolean {
+    return filterByChannel([m], this._channelOf, this._channelFilter).length > 0;
+  }
   private renderLog() {
     if (!this.root) return;
     const log = this.els.log!;
     log.replaceChildren();
+    const shown = this.shownLines();
     if (this._messages.length === 0) {
       const li = document.createElement("li");
       li.className = "hint";
       li.textContent = this.tr("hintType", { s: DEBOUNCE_MS / 1000 });
       log.append(li);
+    } else if (shown.length === 0) {
+      // A channel filter hides every line: say so, rather than a blank log.
+      const li = document.createElement("li");
+      li.className = "hint filtered";
+      li.setAttribute("role", "status");
+      li.textContent = this.tr("hintFiltered", { c: this._channelFilter ?? "" });
+      log.append(li);
     }
     // A game-style log: one line per message, avatar then text, no bubbles;
     // the time only on hover (long press on a phone).
-    for (const m of this._messages) {
+    // collapsed-count counts over the lines shown, so a filter never hides them all.
+    const older = olderLines(shown.length, this.collapsedCount);
+    for (const [i, m] of shown.entries()) {
       const li = document.createElement("li");
+      if (i < older) li.classList.add("older");
       li.dataset.from = m.from;
       li.dataset.id = m.id;
       const who = lineAvatar(m, {
@@ -2994,6 +3393,8 @@ export class ChatBox extends Base {
       const sr = document.createElement("span");
       sr.className = "sr";
       sr.textContent = node ? `${who.name} (${node.subtitle}): ` : `${who.name}: `;
+      const ch = channelFor(this._channelOf, m);
+      if (ch) text.append(channelTagEl(document, ch));
       text.append(
         sr,
         ...this.lineBody(m, () => {
@@ -3059,6 +3460,8 @@ export class ChatBox extends Base {
       (x) => x.dataset.id === want.id,
     );
     if (!li) {
+      // Only hidden by the channel filter: keep the position for when it shows again.
+      if (this._messages.some((m) => m.id === want.id)) return this.toEnd();
       // History is in and the line is not: it is gone, so the newest line it is.
       if (this._messages.length) {
         this.restoreTo = undefined;
@@ -3133,7 +3536,7 @@ export class ChatBox extends Base {
     if (minimizing) {
       this.clearFloats();
       this.frontierOpen = null;
-      const last = minimizeFloat(this._messages, now, this.arrivals.at);
+      const last = minimizeFloat(this.shownLines(), now, this.arrivals.at);
       if (last) this.addFloat(last);
       return;
     }
@@ -3149,6 +3552,8 @@ export class ChatBox extends Base {
     this.els.floats?.replaceChildren();
   }
   private addFloat(m: ChatMessage) {
+    // The channel filter applies minimized too: a hidden channel's line never floats.
+    if (!this.shownByChannel(m)) return;
     const old = this.floats.get(m.id);
     if (old) {
       old.life.cancel();
@@ -3193,7 +3598,18 @@ export class ChatBox extends Base {
     who.className = "who";
     who.style.color = m.from !== "agent" ? "oklch(0.55 0.13 250)" : "oklch(0.55 0.14 150)";
     who.textContent = `${m.from !== "agent" ? this.ui.you : m.label || this.ui.agentName}:`;
-    li.replaceChildren(who, ...this.lineBody(m, () => this.renderFloatTexts()));
+    const ch = channelFor(this._channelOf, m);
+    li.replaceChildren(
+      ...(ch ? [channelTagEl(document, ch)] : []),
+      who,
+      ...this.lineBody(m, () => this.renderFloatTexts()),
+    );
+  }
+  /** channelOf or channelFilter changed: floating lines of a hidden channel go, the rest get their tag. */
+  private refilterFloats() {
+    for (const f of [...this.floats.values()])
+      if (!this.shownByChannel(f.m)) this.dropFloat(f.m.id);
+    this.renderFloatTexts();
   }
   private renderFloatTexts() {
     for (const f of this.floats.values()) this.fillFloat(f.li, f.m);
