@@ -21,7 +21,9 @@ bun add liagent
 | `liagent/mic`                                       | `<liagent-mic>`: voice input into the box (VAD, your STT endpoint), and its pure parts                  |
 | `liagent/voice`                                     | hands-free voice out: a sentence queue, barge-in, ducking, the echo guard, your TTS endpoint (optional) |
 | `liagent/hub`                                       | the hub (a Cloudflare Durable Object) and `routeChat`                                                   |
-| `liagent/liagent.js`                                | the standalone browser bundle, for `import()` from a URL                                                |
+| `liagent/liagent-box.js`                            | standalone file for `import()` from a URL: the box, `connectHub`, the protocol and the action helpers   |
+| `liagent/liagent-mic.js`, `…/liagent-voice.js`      | standalone files with what `liagent/mic` and `liagent/voice` export                                     |
+| `liagent/liagent.js`                                | standalone file with the box, mic, voice, state tree and headless core in one                           |
 | `liagent` (bin)                                     | the agent's CLI (needs Bun)                                                                             |
 
 The package has no runtime dependencies. The browser entries and the hub
@@ -32,7 +34,7 @@ Workers. `liagent listen --to <agent>` delivers messages into an
 ## The box
 
 ```js
-const { defineChatBox, connectHub } = await import("https://…/liagent.js");
+const { defineChatBox, connectHub } = await import("https://…/liagent-box.js");
 defineChatBox(); // <liagent-chat>
 const box = document.body.appendChild(document.createElement("liagent-chat"));
 
@@ -321,5 +323,5 @@ bun test
 bun run typecheck
 bun run dev     # http://127.0.0.1:8861/liagent/ — the demo; liagent.js rebuilt per request
                 # …/liagent/?hub — the same box on a local hub (EVAL=1 for eval)
-bun run build   # dist/liagent.js
+bun run build   # dist/: the npm entries, liagent.js and liagent-{box,mic,voice}.js
 ```

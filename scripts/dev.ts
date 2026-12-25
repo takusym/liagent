@@ -7,6 +7,7 @@
 //   PORT=… BASE=/liagent EVAL=1 bun run dev
 //
 //   GET <BASE>/liagent.js        the bundle (CORS open, no-store), for import()
+//   GET <BASE>/liagent-box.js    the box and connectHub alone; liagent-mic.js, liagent-voice.js too
 //   GET <BASE>/                  demo/index.html: the box with a fake agent
 //   GET <BASE>/?hub              the same box on the dev hub (connectHub)
 //   GET <BASE>/react.html        examples/react (HubChat → LiagentChat) on the dev hub
@@ -117,6 +118,8 @@ Bun.serve<Data>({
       return ok ? undefined : new Response("WebSocket only", { status: 426 });
     }
     if (path === `${BASE}/liagent.js`) return bundle();
+    const part = path.match(new RegExp(`^${BASE}/(liagent-(?:box|mic|voice))\\.js$`));
+    if (part) return bundle(`src/${part[1]}.ts`);
     if (path === `${BASE}/react.js`) return bundle("demo/react.tsx");
     if (path === `${BASE}/headless-react.js`) return bundle("demo/headless-react.tsx");
     // examples/<framework>/index.html, which import ../../liagent.js (above).

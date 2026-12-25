@@ -436,7 +436,8 @@ bun add github:snolab/liagent#<release commit sha>   # then import "liagent"…
 | ---------------------------------------- | ----------------------------------------------------------- |
 | `…`                                      | the box, `connectHub`, the protocol (browser)               |
 | `…/hub`                                  | the hub Durable Object and `routeChat` (Cloudflare Workers) |
-| `…/liagent.js`                           | the standalone browser bundle, for `import()` from a URL    |
+| `…/liagent-box.js`                       | standalone box and `connectHub`, for `import()` from a URL  |
+| `…/liagent.js`                           | the same with the mic, voice and tree too (a larger file)   |
 
 Pin a release by its full commit sha (each `v*` tag and `release/v*` branch
 names one; v0.1.0 is `261b907f888b9d2c7c95a1fd53f90d874db27226`), not by a

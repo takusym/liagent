@@ -1,8 +1,8 @@
 # Embedding the chat box
 
 `<liagent-chat>` is a custom element with no dependencies: one ES module,
-about 95 kB minified (31 kB gzipped). It renders into its own shadow root at a fixed
-position, so it fits any page and any framework. This guide covers:
+about 166 kB minified (52 kB gzipped). It renders into its own shadow root at
+a fixed position, so it fits any page and any framework. This guide covers:
 
 1. [Loading it](#1-loading-it)
 2. [Plain HTML, with a hub](#2-plain-html-with-a-hub)
@@ -29,15 +29,32 @@ to import during server rendering: the element class only extends
 const { defineChatBox, connectHub } = await import("liagent");
 ```
 
-**From a hosted `liagent.js`** (a dev server, or your own static copy): import
-it at run time. Tell your bundler to leave the URL alone, and keep the URL in
-a variable so it is not resolved at build time:
+**From a hosted file** (a dev server, or your own static copy of the package's
+`dist/liagent-box.js`): import it at run time. Tell your bundler to leave the
+URL alone, and keep the URL in a variable so it is not resolved at build time:
 
 ```ts
-const src = "https://example.com/static/liagent.js";
+const src = "https://example.com/static/liagent-box.js";
 const mod = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ src);
 mod.defineChatBox();
 ```
+
+A URL import is not tree-shaken, so pick the file by what the page uses:
+
+| File               | Minified | Gzipped | What                                                            |
+| ------------------ | -------- | ------- | --------------------------------------------------------------- |
+| `liagent-box.js`   | 166 kB   | 52 kB   | the box, `connectHub`, the protocol, the action helpers         |
+| `liagent-mic.js`   | 31 kB    | 12 kB   | what `liagent/mic` exports: `defineMic`, `SttError`, `pcm16`…   |
+| `liagent-voice.js` | 15 kB    | 7 kB    | what `liagent/voice` exports: `voice`, `applyAec`, `pageAudio`… |
+| `liagent.js`       | 219 kB   | 72 kB   | the box, mic, voice, standalone state tree and headless core    |
+
+`liagent.js` has the main exports of the mic and the voice (`defineMic`,
+`voice`), not all of them: `SttError`, for one, is only in `liagent-mic.js`.
+
+The files work together on one page: the mic, the voice and the page's audio
+are shared through `globalThis`. A page that uses the box, the mic and the
+voice downloads about the same either way; don't load `liagent.js` next to
+the small ones.
 
 A cross-origin import needs `Access-Control-Allow-Origin` on the script, and
 your CSP must allow its origin in `script-src` (see [7](#7-security-notes)).
@@ -54,7 +71,7 @@ also reads replies aloud.
 
 ```html
 <script type="module">
-  const { defineChatBox, connectHub } = await import("/static/liagent.js");
+  const { defineChatBox, connectHub } = await import("/static/liagent-box.js");
   defineChatBox();
   const box = document.createElement("liagent-chat");
   box.style.setProperty("--liagent-bg", "white"); // your page colour
@@ -889,7 +906,7 @@ email, "you" on the owner's pages). Without connectHub, feed frames to
   user's End still revokes it and it stays ended until you pass `force: true`;
   `hub.unapprove(token)` ends it from the host (for example on a key change), or
   `hub.unapproveHash(hashToken(token))` if you keep only the hash.
-- **CSP:** a hosted `liagent.js` needs its origin in `script-src`, and the
+- **CSP:** a hosted file needs its origin in `script-src`, and the
   hub's socket needs it in `connect-src`. The box styles its shadow root with
   a constructed stylesheet (`adoptedStyleSheets`), which `style-src` does not
   block, so it needs no `'unsafe-inline'`. Only browsers without constructed
@@ -923,9 +940,9 @@ email, "you" on the owner's pages). Without connectHub, feed frames to
 
 ## 8. Voice input
 
-`<liagent-mic>` (`liagent/mic`, also in `liagent.js`) is a mic button that
-dictates into the box. One tap turns listening on, and another tap or
-Escape turns it off. While it listens, a voice-activity detector (VAD) cuts
+`<liagent-mic>` (`liagent/mic`; hosted: `liagent-mic.js`, or `liagent.js`)
+is a mic button that dictates into the box. One tap turns listening on, and
+another tap or Escape turns it off. While it listens, a voice-activity detector (VAD) cuts
 speech into utterances. Each utterance is sent to your STT endpoint as soon
 as it ends, and the requests run in parallel. Transcripts land in the draft
 in the order they were spoken. A long utterance (over 3 s) also sends
@@ -941,7 +958,8 @@ goes on.
   <liagent-mic slot="mic" stt-url="/api/stt" lang="en"></liagent-mic>
 </liagent-chat>
 <script type="module">
-  const { defineChatBox, defineMic } = await import("/static/liagent.js");
+  const { defineChatBox } = await import("/static/liagent-box.js");
+  const { defineMic } = await import("/static/liagent-mic.js");
   defineChatBox();
   defineMic();
 </script>
@@ -1165,8 +1183,8 @@ readers.
 
 ## 9. Hands-free voice
 
-`liagent/voice` (also in `liagent.js`) reads the agent's replies aloud and
-works with the mic, so a conversation needs no hands:
+`liagent/voice` (hosted: `liagent-voice.js`, or `liagent.js`) reads the
+agent's replies aloud and works with the mic, so a conversation needs no hands:
 
 ```ts
 import { voice } from "liagent/voice";
